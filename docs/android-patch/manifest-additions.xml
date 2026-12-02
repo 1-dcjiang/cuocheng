@@ -1,0 +1,9 @@
+<!--
+  A 模块相机权限补丁。
+  用法：npx cap add android 之后，把下面两行追加到
+  android/app/src/main/AndroidManifest.xml 的 </manifest> 之前
+  （模板已含 INTERNET 权限，保留不动）。
+-->
+    <!-- 录题拍照：WebView getUserMedia 需要相机权限；无相机设备仍可手动/粘贴录题 -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
