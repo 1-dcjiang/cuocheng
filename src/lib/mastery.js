@@ -52,3 +52,19 @@ export function bandOf(mastery) {
   if (mastery < BANDS.solid) return 'consolidating'
   return 'solid'
 }
+
+/**
+ * 读取时的掌握度：用存下来的 R 与 C，按当前时间重算衰减。
+ * 地图这类随时打开的页面必须用它，不能直接读库里那个数字——
+ * 否则一个知识点放上一个月，颜色也不会变。
+ */
+export function masteryNow(kp, now = new Date()) {
+  const parts = kp?.masteryParts
+  if (!parts) return kp?.mastery ?? 0.5
+  const days = kp.masteryAt ? (new Date(now) - new Date(kp.masteryAt)) / 86400000 : 0
+  return calcMastery({
+    recentAccuracy: parts.recent,
+    completionRate: parts.completion,
+    daysSinceReview: days
+  })
+}

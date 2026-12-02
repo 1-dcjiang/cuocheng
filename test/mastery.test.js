@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { BANDS, bandOf, calcMastery, masteryFrom, recentAccuracy } from '../src/lib/mastery.js'
+import { BANDS, bandOf, calcMastery, masteryFrom, masteryNow, recentAccuracy } from '../src/lib/mastery.js'
 
 const BASE = new Date('2026-12-02T00:00:00')
 const day = (offset) => {
@@ -48,4 +48,11 @@ test('分档阈值按 0.4 与 0.7', () => {
   assert.equal(bandOf(BANDS.weak), 'consolidating')
   assert.equal(bandOf(BANDS.solid - 0.01), 'consolidating')
   assert.equal(bandOf(BANDS.solid), 'solid')
+})
+
+test('存下来的掌握度会随放置时间回落，不会一直停在旧数字', () => {
+  const kp = { masteryParts: { recent: 1, completion: 1 }, masteryAt: '2026-12-02T00:00:00' }
+  const sameDay = masteryNow(kp, new Date('2026-12-02T00:00:00'))
+  const afterMonth = masteryNow(kp, new Date('2027-01-01T00:00:00'))
+  assert.ok(afterMonth < sameDay, `afterMonth=${afterMonth} should be < sameDay=${sameDay}`)
 })

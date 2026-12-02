@@ -1,6 +1,6 @@
 import { db } from './db'
 import { addDays, buildDailyQueue, DEFAULT_DAILY_LIMIT, endOfDay, startOfDay, STAGES, nextDueDate } from './schedule'
-import { masteryFrom } from './mastery'
+import { calcMastery, recentAccuracy } from './mastery'
 
 const toISO = (d) => new Date(d).toISOString()
 
@@ -88,9 +88,21 @@ export async function submitAnswer({ reviewId, correct, duration = 0 }) {
     const kp = await db.knowledgePoints.get(problem.knowledgePointId)
     if (kp) {
       const stats = await loadKnowledgePointStats(kp.id)
-      mastery = masteryFrom({ ...stats, lastReviewAt: now, now })
+      const parts = {
+        recent: recentAccuracy(stats.attempts),
+        completion: stats.totalReviews > 0 ? stats.doneReviews / stats.totalReviews : 0
+      }
+      // 刚复习完，距上次复习为 0，衰减项取满；R 与 C 存下来，
+      // 读的时候用 masteryNow() 按当前时间重算衰减，避免存下来的数字"永不老化"
+      mastery = calcMastery({
+        recentAccuracy: parts.recent,
+        completionRate: parts.completion,
+        daysSinceReview: 0
+      })
       await db.knowledgePoints.update(kp.id, {
         mastery,
+        masteryParts: parts,
+        masteryAt: toISO(now),
         lastReviewAt: toISO(now)
       })
     }

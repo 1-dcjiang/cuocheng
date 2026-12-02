@@ -13,30 +13,49 @@ const pendingCount = ref(0)
 const detailId = ref(null)
 const toast = ref('')
 const revealed = ref({})
+const busy = ref(false)
+const loadError = ref('')
 
 const progress = computed(() => (startTotal.value ? Math.round((answered.value / startTotal.value) * 100) : 0))
 const hasItems = computed(() => items.value.length > 0)
 
 async function refresh() {
   loading.value = true
-  const res = await loadTodayQueue()
-  items.value = res.items
-  meta.value = res
-  if (!startTotal.value) startTotal.value = res.totalDue
-  pendingCount.value = await countPendingConfirm()
-  loading.value = false
+  loadError.value = ''
+  try {
+    const res = await loadTodayQueue()
+    items.value = res.items
+    meta.value = res
+    // 进度分母只能是"今天实际排给你做的题"，不能用全部到期量，否则上限截断后永远到不了 100%
+    if (!startTotal.value) startTotal.value = res.items.length
+    pendingCount.value = await countPendingConfirm()
+  } catch (e) {
+    loadError.value = e?.message || '读取本地数据失败，请刷新重试'
+  } finally {
+    loading.value = false
+  }
 }
 
 onMounted(refresh)
 
 async function answer(item, correct) {
-  await submitAnswer({ reviewId: item.reviewId, correct })
-  answered.value += 1
-  toast.value = correct
-    ? '已记录。下次按排期再见。'
-    : '已记录。退回更短的间隔，明天再来一次。'
-  await refresh()
-  setTimeout(() => (toast.value = ''), 2600)
+  if (busy.value) return
+  busy.value = true
+  try {
+    const r = await submitAnswer({ reviewId: item.reviewId, correct })
+    answered.value += 1
+    toast.value = r.mastered
+      ? '四档走满，这个知识点记为已掌握。'
+      : correct
+        ? '已记录。下次按排期再见。'
+        : '已记录。退回更短的间隔，明天再来一次。'
+    await refresh()
+  } catch (e) {
+    toast.value = e?.message || '提交失败，请重试'
+  } finally {
+    busy.value = false
+    setTimeout(() => (toast.value = ''), 2600)
+  }
 }
 
 async function loadDemo() {
@@ -66,7 +85,7 @@ async function onConfirmed() {
     <header class="head">
       <div>
         <h1>今日复习</h1>
-        <p class="sub">{{ answered }} / {{ startTotal || meta.totalDue }} 道</p>
+        <p class="sub">{{ answered }} / {{ startTotal }} 道</p>
       </div>
       <div class="ring" :style="{ '--p': progress + '%' }">
         <span>{{ progress }}%</span>
@@ -83,6 +102,8 @@ async function onConfirmed() {
     <button v-if="pendingCount > 0" class="pending" @click="openPending">
       有 {{ pendingCount }} 道新题待确认错因，点这里确认
     </button>
+
+    <p v-if="loadError" class="notice error">{{ loadError }}</p>
 
     <p v-if="loading" class="empty">读取中…</p>
 
@@ -102,8 +123,8 @@ async function onConfirmed() {
         <p v-if="revealed[item.reviewId]" class="answer">正确答案：{{ item.problem.answer || '未识别到，请手动补' }}</p>
 
         <div class="actions">
-          <button class="ghost" @click="answer(item, false)">没做对</button>
-          <button class="primary" @click="answer(item, true)">做对了</button>
+          <button class="ghost" :disabled="busy" @click="answer(item, false)">没做对</button>
+          <button class="primary" :disabled="busy" @click="answer(item, true)">做对了</button>
         </div>
       </article>
     </template>
@@ -179,6 +200,11 @@ async function onConfirmed() {
   font-size: 13px;
   line-height: 1.6;
   border-radius: 0 8px 8px 0;
+}
+.notice.error {
+  border-left-color: #ff8a5c;
+  background: rgba(255, 138, 92, 0.1);
+  color: #ff8a5c;
 }
 .pending {
   width: 100%;
@@ -257,6 +283,9 @@ async function onConfirmed() {
   font-size: 14px;
   font-family: inherit;
   border: 1px solid transparent;
+}
+.actions button:disabled {
+  opacity: 0.55;
 }
 .ghost {
   background: transparent;

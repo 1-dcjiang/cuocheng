@@ -22,7 +22,8 @@ onMounted(async () => {
   candidates.value = normalized.length
     ? normalized
     : CAUSE_TYPES.map((t) => ({ type: t.key, label: t.label, reason: '' }))
-  selected.value = candidates.value[0]?.type || ''
+  // 不预选：让学生真的想一遍错在哪，否则"确认"会退化成连点两下
+  selected.value = ''
 })
 
 async function confirm() {
