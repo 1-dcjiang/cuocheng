@@ -1,0 +1,53 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { buildDailyQueue, nextDueDate, nextStageIndex } from '../src/lib/schedule.js'
+
+const BASE = new Date('2026-12-02T00:00:00')
+const day = (offset) => {
+  const d = new Date(BASE)
+  d.setDate(d.getDate() + offset)
+  return d
+}
+const mk = (dueDate, mastery = 0.5) => ({ dueDate, mastery })
+const diffDays = (a, b) => Math.round((a - b) / 86400000)
+
+test('逾期最多补三道，其余顺延', () => {
+  const items = [mk(day(-5)), mk(day(-3)), mk(day(-2)), mk(day(-1)), mk(day(0))]
+  const r = buildDailyQueue(items, { today: day(0), limit: 6 })
+  assert.equal(r.overdueTotal, 4)
+  assert.equal(r.carriedOver, 3)
+  assert.equal(r.items.length, 4)
+  assert.equal(r.postponed, 1)
+})
+
+test('每日上限截断，不因逾期无限加量', () => {
+  const items = Array.from({ length: 10 }, (_, i) => mk(day(0), i / 10))
+  const r = buildDailyQueue(items, { today: day(0), limit: 6 })
+  assert.equal(r.items.length, 6)
+  assert.equal(r.postponed, 4)
+})
+
+test('未来任务不进今日队列', () => {
+  const r = buildDailyQueue([mk(day(3)), mk(day(0))], { today: day(0) })
+  assert.equal(r.items.length, 1)
+})
+
+test('答对升一档，走满四档后保持在最后一档', () => {
+  assert.equal(nextStageIndex(0, true), 1)
+  assert.equal(nextStageIndex(3, true), 3)
+})
+
+test('答错退回上一档', () => {
+  assert.equal(nextStageIndex(2, false), 1)
+  assert.equal(nextStageIndex(0, false), 0)
+})
+
+test('答对按档位排期，答错在档位基础上顺延一天', () => {
+  const up = nextDueDate({ stageIndex: 2, correct: true, from: day(0) })
+  assert.equal(up.stageIndex, 3)
+  assert.equal(diffDays(up.dueDate, day(0)), 14)
+
+  const down = nextDueDate({ stageIndex: 1, correct: false, from: day(0) })
+  assert.equal(down.stageIndex, 0)
+  assert.equal(diffDays(down.dueDate, day(0)), 2)
+})

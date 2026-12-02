@@ -6,10 +6,9 @@
 /** 四档间隔（天）：次日、三日、七日、十四日 */
 export const STAGES = [1, 3, 7, 14]
 
-/** 最长间隔（天），已掌握的题不再无限拉长 */
+/** 最长间隔（天），走出最后一档即视为掌握 */
 export const MAX_INTERVAL = 30
 
-/** 每日上限可选项 */
 export const DAILY_LIMIT_OPTIONS = [3, 6, 12]
 
 export const DEFAULT_DAILY_LIMIT = 6
@@ -17,29 +16,76 @@ export const DEFAULT_DAILY_LIMIT = 6
 /** 逾期合并上限，防止一次缺席造成任务雪崩 */
 export const CARRY_OVER_LIMIT = 3
 
-/**
- * 答对升一档，答错退回上一档。
- * @param {number} index 当前档位下标
- * @param {boolean} correct 是否答对
- */
+export function startOfDay(date = new Date()) {
+  const d = new Date(date)
+  d.setHours(0, 0, 0, 0)
+  return d
+}
+
+export function endOfDay(date = new Date()) {
+  const d = startOfDay(date)
+  d.setHours(23, 59, 59, 999)
+  return d
+}
+
+export function addDays(date, days) {
+  const d = new Date(date)
+  d.setDate(d.getDate() + days)
+  return d
+}
+
+/** 答对升一档，答错退回上一档 */
 export function nextStageIndex(index, correct) {
   if (correct) return Math.min(index + 1, STAGES.length - 1)
   return Math.max(index - 1, 0)
 }
 
-/**
- * 按档位算下次到期日。答错时额外顺延一天由调用方处理。
- */
+/** 按档位算下次到期日，从零点起算 */
 export function dueDateFrom(date, index) {
-  const d = new Date(date)
-  d.setDate(d.getDate() + STAGES[Math.min(index, STAGES.length - 1)])
-  return d
+  return addDays(startOfDay(date), STAGES[Math.min(index, STAGES.length - 1)])
+}
+
+/**
+ * 一次作答后的排期结果。
+ * 答错：退回上一档并顺延一天，所以是 STAGES[新档位] + 1。
+ */
+export function nextDueDate({ stageIndex = 0, correct = false, from = new Date() }) {
+  const index = nextStageIndex(stageIndex, correct)
+  const base = STAGES[index]
+  return {
+    stageIndex: index,
+    dueDate: addDays(startOfDay(from), correct ? base : base + 1)
+  }
 }
 
 /**
  * 每日队列：逾期优先，其次到期，再次掌握度低。
- * TODO: 实现逾期合并（最多补 CARRY_OVER_LIMIT 道）与排序，此处为占位。
+ * 逾期最多补 CARRY_OVER_LIMIT 道，其余顺延；总量不超过 limit。
+ *
+ * @param {Array} items 每条至少含 { dueDate, mastery }
+ * @returns {{ items: Array, overdueTotal: number, carriedOver: number, postponed: number }}
  */
-export function buildDailyQueue(reviews, limit = DEFAULT_DAILY_LIMIT) {
-  return reviews.slice(0, limit)
+export function buildDailyQueue(items, { limit = DEFAULT_DAILY_LIMIT, today = new Date() } = {}) {
+  const t = startOfDay(today)
+  const valid = items
+    .map((it) => ({ ...it, due: new Date(it.dueDate) }))
+    .filter((it) => !Number.isNaN(it.due.getTime()))
+
+  const overdue = valid
+    .filter((it) => it.due < t)
+    .sort((a, b) => a.due - b.due || (a.mastery ?? 1) - (b.mastery ?? 1))
+
+  const dueToday = valid
+    .filter((it) => it.due >= t && it.due <= endOfDay(today))
+    .sort((a, b) => (a.mastery ?? 1) - (b.mastery ?? 1))
+
+  const carried = overdue.slice(0, CARRY_OVER_LIMIT)
+  const candidates = [...carried, ...dueToday]
+
+  return {
+    items: candidates.slice(0, limit),
+    overdueTotal: overdue.length,
+    carriedOver: carried.length,
+    postponed: candidates.slice(limit).length + Math.max(0, overdue.length - carried.length)
+  }
 }

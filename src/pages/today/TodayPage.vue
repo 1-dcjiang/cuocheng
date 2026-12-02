@@ -1,0 +1,319 @@
+<script setup>
+import { computed, onMounted, ref } from 'vue'
+import { countPendingConfirm, findPendingProblem, loadTodayQueue, submitAnswer } from '../../lib/review-service'
+import { seedDemo } from './seed'
+import DetailPage from '../detail/DetailPage.vue'
+
+const loading = ref(true)
+const items = ref([])
+const meta = ref({ overdueTotal: 0, carriedOver: 0, postponed: 0, totalDue: 0 })
+const answered = ref(0)
+const startTotal = ref(0)
+const pendingCount = ref(0)
+const detailId = ref(null)
+const toast = ref('')
+const revealed = ref({})
+
+const progress = computed(() => (startTotal.value ? Math.round((answered.value / startTotal.value) * 100) : 0))
+const hasItems = computed(() => items.value.length > 0)
+
+async function refresh() {
+  loading.value = true
+  const res = await loadTodayQueue()
+  items.value = res.items
+  meta.value = res
+  if (!startTotal.value) startTotal.value = res.totalDue
+  pendingCount.value = await countPendingConfirm()
+  loading.value = false
+}
+
+onMounted(refresh)
+
+async function answer(item, correct) {
+  await submitAnswer({ reviewId: item.reviewId, correct })
+  answered.value += 1
+  toast.value = correct
+    ? '已记录。下次按排期再见。'
+    : '已记录。退回更短的间隔，明天再来一次。'
+  await refresh()
+  setTimeout(() => (toast.value = ''), 2600)
+}
+
+async function loadDemo() {
+  const seeded = await seedDemo()
+  toast.value = seeded ? '已载入示例数据' : '已有数据，不重复载入'
+  startTotal.value = 0
+  answered.value = 0
+  await refresh()
+  setTimeout(() => (toast.value = ''), 2600)
+}
+
+async function openPending() {
+  const p = await findPendingProblem()
+  if (p) detailId.value = p.id
+}
+
+async function onConfirmed() {
+  detailId.value = null
+  toast.value = '已确认错因，明天进入今日复习'
+  await refresh()
+  setTimeout(() => (toast.value = ''), 2600)
+}
+</script>
+
+<template>
+  <div class="today">
+    <header class="head">
+      <div>
+        <h1>今日复习</h1>
+        <p class="sub">{{ answered }} / {{ startTotal || meta.totalDue }} 道</p>
+      </div>
+      <div class="ring" :style="{ '--p': progress + '%' }">
+        <span>{{ progress }}%</span>
+      </div>
+    </header>
+
+    <p v-if="meta.overdueTotal > meta.carriedOver" class="notice">
+      有 {{ meta.overdueTotal }} 道逾期，今天只补 {{ meta.carriedOver }} 道，其余顺延——不让任务一次压垮你。
+    </p>
+    <p v-else-if="meta.overdueTotal > 0" class="notice">
+      先清掉 {{ meta.overdueTotal }} 道欠账。
+    </p>
+
+    <button v-if="pendingCount > 0" class="pending" @click="openPending">
+      有 {{ pendingCount }} 道新题待确认错因，点这里确认
+    </button>
+
+    <p v-if="loading" class="empty">读取中…</p>
+
+    <template v-else-if="hasItems">
+      <article v-for="item in items" :key="item.reviewId" class="q">
+        <div class="q-top">
+          <span class="tag">{{ item.module }}</span>
+          <span v-if="item.overdue" class="tag warn">逾期</span>
+          <span class="stage">第 {{ item.stage + 1 }} 档</span>
+        </div>
+        <p class="stem">{{ item.problem.stem }}</p>
+        <p class="kp">{{ item.kpName }}<span v-if="item.problem.studentAnswer"> · 我当时填：{{ item.problem.studentAnswer }}</span></p>
+
+        <button class="link" @click="revealed[item.reviewId] = !revealed[item.reviewId]">
+          {{ revealed[item.reviewId] ? '收起答案' : '看答案' }}
+        </button>
+        <p v-if="revealed[item.reviewId]" class="answer">正确答案：{{ item.problem.answer || '未识别到，请手动补' }}</p>
+
+        <div class="actions">
+          <button class="ghost" @click="answer(item, false)">没做对</button>
+          <button class="primary" @click="answer(item, true)">做对了</button>
+        </div>
+      </article>
+    </template>
+
+    <div v-else class="empty-box">
+      <p class="empty-title">今天没有到期任务</p>
+      <p class="empty-body">等明天，或者先看看示例数据长什么样。</p>
+      <button class="primary wide" @click="loadDemo">载入示例数据</button>
+    </div>
+
+    <transition name="fade">
+      <p v-if="toast" class="toast">{{ toast }}</p>
+    </transition>
+
+    <DetailPage
+      v-if="detailId"
+      :problem-id="detailId"
+      @close="detailId = null"
+      @confirmed="onConfirmed"
+    />
+  </div>
+</template>
+
+<style scoped>
+.today {
+  position: relative;
+  min-height: 100%;
+}
+.head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.head h1 {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 600;
+}
+.sub {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+.ring {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  background: conic-gradient(var(--accent) var(--p, 0%), var(--line) 0);
+  position: relative;
+}
+.ring::after {
+  content: '';
+  position: absolute;
+  inset: 6px;
+  border-radius: 50%;
+  background: var(--bg);
+}
+.ring span {
+  position: relative;
+  z-index: 1;
+  font-size: 12px;
+  color: var(--muted);
+}
+.notice {
+  margin: 14px 0 0;
+  padding: 10px 12px;
+  border-left: 2px solid var(--accent);
+  background: rgba(74, 158, 255, 0.08);
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.6;
+  border-radius: 0 8px 8px 0;
+}
+.pending {
+  width: 100%;
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px dashed var(--line);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--accent);
+  font-size: 13px;
+  font-family: inherit;
+  text-align: left;
+}
+.q {
+  margin-top: 14px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+}
+.q-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.tag {
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: rgba(74, 158, 255, 0.12);
+  color: var(--accent);
+  font-size: 11px;
+}
+.tag.warn {
+  background: rgba(255, 138, 92, 0.14);
+  color: #ff8a5c;
+}
+.stage {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 11px;
+}
+.stem {
+  margin: 12px 0 6px;
+  font-size: 15px;
+  line-height: 1.7;
+}
+.kp {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+.link {
+  margin-top: 8px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font-size: 12px;
+  font-family: inherit;
+}
+.answer {
+  margin: 6px 0 0;
+  color: var(--text);
+  font-size: 13px;
+}
+.actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 14px;
+}
+.actions button,
+.wide {
+  flex: 1;
+  padding: 11px 0;
+  border-radius: 10px;
+  font-size: 14px;
+  font-family: inherit;
+  border: 1px solid transparent;
+}
+.ghost {
+  background: transparent;
+  border-color: var(--line);
+  color: var(--muted);
+}
+.primary {
+  background: var(--accent);
+  color: #08121f;
+  font-weight: 600;
+}
+.wide {
+  width: 100%;
+  margin-top: 14px;
+}
+.empty,
+.empty-box {
+  margin-top: 40px;
+  text-align: center;
+}
+.empty {
+  color: var(--muted);
+  font-size: 13px;
+}
+.empty-box {
+  padding: 28px 18px;
+  border: 1px dashed var(--line);
+  border-radius: 12px;
+}
+.empty-title {
+  margin: 0;
+  font-size: 15px;
+}
+.empty-body {
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: 92px;
+  transform: translateX(-50%);
+  padding: 10px 16px;
+  border-radius: 999px;
+  background: rgba(26, 32, 40, 0.95);
+  border: 1px solid var(--line);
+  color: var(--text);
+  font-size: 13px;
+  white-space: nowrap;
+}
+.fade-enter-active,
+.fade-leave-active {
+  transition: opacity 0.2s;
+}
+.fade-enter-from,
+.fade-leave-to {
+  opacity: 0;
+}
+</style>

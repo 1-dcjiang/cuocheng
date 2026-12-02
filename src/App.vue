@@ -1,5 +1,7 @@
 <script setup>
 import { computed, ref } from 'vue'
+// B 模块挂载点：今日复习。其他页面仍是占位，等各自 owner 接上。
+import TodayPage from './pages/today/TodayPage.vue'
 
 const tabs = [
   { key: 'today', label: '今日复习', hint: '每天三到八道题，来自已录入错题的同类变式', todo: '今日队列与作答流程' },
@@ -15,12 +17,16 @@ const current = computed(() => tabs.find((t) => t.key === active.value))
 <template>
   <div class="app">
     <main class="page">
-      <h1>{{ current.label }}</h1>
-      <p class="hint">{{ current.hint }}</p>
-      <div class="card">
-        <p class="card-title">待实现</p>
-        <p class="card-body">{{ current.todo }}</p>
-      </div>
+      <TodayPage v-if="active === 'today'" />
+
+      <template v-else>
+        <h1>{{ current.label }}</h1>
+        <p class="hint">{{ current.hint }}</p>
+        <div class="card">
+          <p class="card-title">待实现</p>
+          <p class="card-body">{{ current.todo }}</p>
+        </div>
+      </template>
     </main>
 
     <nav class="tabs">
