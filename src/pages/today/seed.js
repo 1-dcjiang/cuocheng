@@ -39,7 +39,7 @@ export async function seedDemo(now = new Date()) {
     { module: '一次函数', knowledgePointId: kpIds[2], stem: '已知一次函数 y = 2x + 1，当 x = 3 时 y 的值是多少？', answer: '7', studentAnswer: '5', due: today },
     { module: '有理数', knowledgePointId: kpIds[3], stem: '计算：(−2)³ + 5。', answer: '−3', studentAnswer: '13', due: addDays(today, -5) },
     { module: '有理数', knowledgePointId: kpIds[3], stem: '计算：−3² 的值。', answer: '−9', studentAnswer: '9', due: addDays(today, -6) },
-    { module: '整式乘法', knowledgePointId: kpIds[1], stem: '计算：(2x + 1)²。', answer: '4x² + 4x + 1', studentAnswer: '4x² + 1', due: addDays(today, -8) }
+    { module: '整式乘法', knowledgePointId: kpIds[1], stem: '计算：(2x + 3)(2x − 3)。', answer: '4x² − 9', studentAnswer: '4x² + 9', due: addDays(today, -8) }
   ]
 
   for (const p of pros) {

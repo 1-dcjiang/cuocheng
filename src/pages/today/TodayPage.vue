@@ -1,16 +1,19 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
-import { countPendingConfirm, findPendingProblem, loadTodayQueue, submitAnswer } from '../../lib/review-service'
+import { countPendingConfirm, ensureTodayProgress, listPendingProblems, loadTodayQueue, markAnsweredToday, submitAnswer } from '../../lib/review-service'
 import { seedDemo } from './seed'
 import DetailPage from '../detail/DetailPage.vue'
 
 const loading = ref(true)
+const firstLoad = ref(true)
 const items = ref([])
 const meta = ref({ overdueTotal: 0, carriedOver: 0, postponed: 0, totalDue: 0 })
 const answered = ref(0)
 const startTotal = ref(0)
 const pendingCount = ref(0)
+const pendingIds = ref([])
 const detailId = ref(null)
+const detailReadonly = ref(false)
 const toast = ref('')
 const revealed = ref({})
 const busy = ref(false)
@@ -19,20 +22,23 @@ const loadError = ref('')
 const progress = computed(() => (startTotal.value ? Math.round((answered.value / startTotal.value) * 100) : 0))
 const hasItems = computed(() => items.value.length > 0)
 
-async function refresh() {
-  loading.value = true
+async function refresh({ silent = false } = {}) {
+  if (!silent) loading.value = true
   loadError.value = ''
   try {
     const res = await loadTodayQueue()
     items.value = res.items
     meta.value = res
-    // 进度分母只能是"今天实际排给你做的题"，不能用全部到期量，否则上限截断后永远到不了 100%
-    if (!startTotal.value) startTotal.value = res.items.length
+    // 进度存在本地，跨刷新保持；分母是"今天一共要做的"，不是剩下几道
+    const p = await ensureTodayProgress(res.items.length)
+    startTotal.value = p.total
+    answered.value = p.done
     pendingCount.value = await countPendingConfirm()
   } catch (e) {
     loadError.value = e?.message || '读取本地数据失败，请刷新重试'
   } finally {
     loading.value = false
+    firstLoad.value = false
   }
 }
 
@@ -43,13 +49,19 @@ async function answer(item, correct) {
   busy.value = true
   try {
     const r = await submitAnswer({ reviewId: item.reviewId, correct })
-    answered.value += 1
-    toast.value = r.mastered
-      ? '四档走满，这个知识点记为已掌握。'
-      : correct
-        ? '已记录。下次按排期再见。'
-        : '已记录。退回更短的间隔，明天再来一次。'
-    await refresh()
+    const p = await markAnsweredToday()
+    if (p) {
+      startTotal.value = p.total
+      answered.value = p.done
+    }
+    toast.value = r.stale
+      ? '这道欠了太久，从头重新排。'
+      : r.mastered
+        ? '四档走满，这个知识点记为已掌握。'
+        : correct
+          ? '已记录。下次按排期再见。'
+          : '已记录。退回更短的间隔，明天再来一次。'
+    await refresh({ silent: true })
   } catch (e) {
     toast.value = e?.message || '提交失败，请重试'
   } finally {
@@ -61,22 +73,31 @@ async function answer(item, correct) {
 async function loadDemo() {
   const seeded = await seedDemo()
   toast.value = seeded ? '已载入示例数据' : '已有数据，不重复载入'
-  startTotal.value = 0
-  answered.value = 0
   await refresh()
   setTimeout(() => (toast.value = ''), 2600)
 }
 
 async function openPending() {
-  const p = await findPendingProblem()
-  if (p) detailId.value = p.id
+  pendingIds.value = await listPendingProblems()
+  detailReadonly.value = false
+  detailId.value = pendingIds.value.shift() ?? null
 }
 
 async function onConfirmed() {
   detailId.value = null
   toast.value = '已确认错因，明天进入今日复习'
-  await refresh()
+  await refresh({ silent: true })
+  // 还有待确认的，接着弹下一道，不用学生再点一次
+  if (pendingIds.value.length) {
+    detailReadonly.value = false
+    detailId.value = pendingIds.value.shift()
+  }
   setTimeout(() => (toast.value = ''), 2600)
+}
+
+function openProblem(item) {
+  detailReadonly.value = true
+  detailId.value = item.problem.id
 }
 </script>
 
@@ -85,7 +106,7 @@ async function onConfirmed() {
     <header class="head">
       <div>
         <h1>今日复习</h1>
-        <p class="sub">{{ answered }} / {{ startTotal }} 道</p>
+        <p class="sub">{{ startTotal ? `${answered} / ${startTotal} 道` : '还没有任务' }}</p>
       </div>
       <div class="ring" :style="{ '--p': progress + '%' }">
         <span>{{ progress }}%</span>
@@ -105,7 +126,7 @@ async function onConfirmed() {
 
     <p v-if="loadError" class="notice error">{{ loadError }}</p>
 
-    <p v-if="loading" class="empty">读取中…</p>
+    <p v-if="loading && firstLoad" class="empty">读取中…</p>
 
     <template v-else-if="hasItems">
       <article v-for="item in items" :key="item.reviewId" class="q">
@@ -117,9 +138,12 @@ async function onConfirmed() {
         <p class="stem">{{ item.problem.stem }}</p>
         <p class="kp">{{ item.kpName }}<span v-if="item.problem.studentAnswer"> · 我当时填：{{ item.problem.studentAnswer }}</span></p>
 
-        <button class="link" @click="revealed[item.reviewId] = !revealed[item.reviewId]">
-          {{ revealed[item.reviewId] ? '收起答案' : '看答案' }}
-        </button>
+        <div class="links">
+          <button class="link" @click="revealed[item.reviewId] = !revealed[item.reviewId]">
+            {{ revealed[item.reviewId] ? '收起答案' : '看答案' }}
+          </button>
+          <button class="link" @click="openProblem(item)">题目详情</button>
+        </div>
         <p v-if="revealed[item.reviewId]" class="answer">正确答案：{{ item.problem.answer || '未识别到，请手动补' }}</p>
 
         <div class="actions">
@@ -142,6 +166,7 @@ async function onConfirmed() {
     <DetailPage
       v-if="detailId"
       :problem-id="detailId"
+      :readonly="detailReadonly"
       @close="detailId = null"
       @confirmed="onConfirmed"
     />
@@ -264,6 +289,10 @@ async function onConfirmed() {
   color: var(--accent);
   font-size: 12px;
   font-family: inherit;
+}
+.links {
+  display: flex;
+  gap: 18px;
 }
 .answer {
   margin: 6px 0 0;

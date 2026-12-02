@@ -1,20 +1,23 @@
 import { db } from './db.js'
-import { addDays, buildDailyQueue, DEFAULT_DAILY_LIMIT, endOfDay, startOfDay, STAGES, nextDueDate } from './schedule.js'
+import { addDays, buildDailyQueue, DEFAULT_DAILY_LIMIT, endOfDay, startOfDay, STAGES, STALE_AFTER_DAYS, nextDueDate } from './schedule.js'
 import { calcMastery, masteryNow, recentAccuracy } from './mastery.js'
 
 const toISO = (d) => new Date(d).toISOString()
 
 /** 某个知识点下的作答、排期完成情况，供掌握度计算 */
-async function loadKnowledgePointStats(kpId) {
+async function loadKnowledgePointStats(kpId, now = new Date()) {
   const problems = await db.problems.where('knowledgePointId').equals(kpId).toArray()
   const pids = new Set(problems.map((p) => p.id))
   const reviews = await db.reviews.filter((r) => pids.has(r.problemId)).toArray()
   const rids = new Set(reviews.map((r) => r.id))
   const attempts = (await db.attempts.toArray()).filter((a) => rids.has(a.reviewId))
+  // 完成率只看"已经到期"的排期。把刚生成、还没到点的排期算进分母，
+  // 会让完成率永久被拉低，掌握度也跟着偏低
+  const dueReviews = reviews.filter((r) => new Date(r.dueDate) <= endOfDay(now))
   return {
     attempts,
-    totalReviews: reviews.length,
-    doneReviews: reviews.filter((r) => r.status === 'done').length
+    totalReviews: dueReviews.length,
+    doneReviews: dueReviews.filter((r) => r.status === 'done').length
   }
 }
 
@@ -69,8 +72,15 @@ export async function submitAnswer({ reviewId, correct, duration = 0 }) {
     await db.attempts.add({ reviewId, correct, duration, createdAt: toISO(now) })
     await db.reviews.update(reviewId, { status: 'done', result: correct ? 'correct' : 'wrong' })
 
-    const { stageIndex, dueDate } = nextDueDate({ stageIndex: review.stage ?? 0, correct, from: now })
-    const mastered = correct && stageIndex === STAGES.length - 1
+    // 欠太久（>14 天）说明已经忘了，不按原档位继续，回到第一档重排
+    const overdueDays = Math.round((startOfDay(now) - startOfDay(review.dueDate)) / 86400000)
+    const stale = overdueDays > STALE_AFTER_DAYS
+    const { stageIndex, dueDate } = nextDueDate({
+      stageIndex: stale ? 0 : (review.stage ?? 0),
+      correct,
+      from: now
+    })
+    const mastered = correct && !stale && stageIndex === STAGES.length - 1
 
     if (!mastered) {
       await db.reviews.add({
@@ -92,7 +102,7 @@ export async function submitAnswer({ reviewId, correct, duration = 0 }) {
     if (problem?.knowledgePointId) {
       const kp = await db.knowledgePoints.get(problem.knowledgePointId)
       if (kp) {
-        const stats = await loadKnowledgePointStats(kp.id)
+        const stats = await loadKnowledgePointStats(kp.id, now)
         const parts = {
           recent: recentAccuracy(stats.attempts),
           completion: stats.totalReviews > 0 ? stats.doneReviews / stats.totalReviews : 0
@@ -113,7 +123,7 @@ export async function submitAnswer({ reviewId, correct, duration = 0 }) {
       }
     }
 
-    return { dueDate, mastered, mastery }
+    return { dueDate, mastered, mastery, stale }
   })
 }
 
@@ -123,10 +133,18 @@ export async function confirmAttribution({ problemId, causes, knowledgePointId }
   return db.transaction('rw', db.attributions, db.problems, db.reviews, async () => {
     const now = new Date()
     const existing = await db.attributions.where('problemId').equals(problemId).first()
+    // 调用方传进来的可能是 Vue 的响应式对象（Proxy），IndexedDB 无法结构化克隆，
+    // 必须在写库前摊平成纯数据
+    const plainCauses = (Array.isArray(causes) ? causes : []).map((c) => ({
+      type: c.type,
+      label: c.label ?? '',
+      reason: typeof c.reason === 'string' ? c.reason : '',
+      knowledgePointId: c.knowledgePointId ?? null
+    }))
     const payload = {
       problemId,
       knowledgePointId,
-      causes,
+      causes: plainCauses,
       confirmed: true,
       confirmedAt: toISO(now)
     }
@@ -160,6 +178,48 @@ export async function countPendingConfirm() {
   return db.problems.filter((p) => p.status === 'pending_confirm').count()
 }
 
-export async function findPendingProblem() {
-  return db.problems.filter((p) => p.status === 'pending_confirm').first()
+/** 待确认错因的题目列表（按创建先后），用于逐道确认 */
+export async function listPendingProblems() {
+  const list = await db.problems.filter((p) => p.status === 'pending_confirm').toArray()
+  return list.sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt)).map((p) => p.id)
+}
+
+/**
+ * 今日进度。存在 meta 里，跨刷新保持——
+ * 否则关掉页面再进来，进度环回到 0%，学生会以为白做了。
+ */
+const PROGRESS_KEY = 'todayProgress'
+
+function dayKey(date = new Date()) {
+  const d = startOfDay(date)
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
+export async function ensureTodayProgress(queueSize, today = new Date()) {
+  return db.transaction('rw', db.meta, async () => {
+    const key = dayKey(today)
+    const rec = await db.meta.get(PROGRESS_KEY)
+    if (!rec || rec.date !== key) {
+      const fresh = { key: PROGRESS_KEY, date: key, total: queueSize, done: 0 }
+      await db.meta.put(fresh)
+      return fresh
+    }
+    // 同一天再次打开：队列因完成而变短，总量应保持不变。
+    // 注意不能用 done + queueSize：顺延题被顶上队列后会被算两遍，分母越滚越大
+    const total = Math.max(rec.total, rec.done, queueSize)
+    if (total !== rec.total) await db.meta.put({ ...rec, total })
+    return { total, done: rec.done }
+  })
+}
+
+export async function markAnsweredToday(today = new Date()) {
+  return db.transaction('rw', db.meta, async () => {
+    const key = dayKey(today)
+    const rec = await db.meta.get(PROGRESS_KEY)
+    if (!rec || rec.date !== key) return null
+    const done = rec.done + 1
+    const total = Math.max(rec.total, done)
+    await db.meta.put({ ...rec, done, total })
+    return { total, done }
+  })
 }

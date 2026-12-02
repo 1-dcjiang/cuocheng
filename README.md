@@ -4,7 +4,7 @@
 
 所以这里没有"题库"，只有"今天该做的那几道题"。
 
-> 当前状态：v0.1 骨架。页面壳、数据表结构、领域函数的签名与常量已经就位，功能尚未实现。
+> 当前状态：今日复习（队列 → 作答 → 四档排期）与错因确认已跑通，可载入示例数据自测；录题、薄弱点地图、档案仍是占位页，等各自 owner 接上。
 
 ## 要解决的问题
 
@@ -55,18 +55,25 @@ cuocheng/
 ├── index.html
 ├── package.json
 ├── vite.config.js
+├── test/                  # 领域函数与服务层测试
 └── src/
     ├── main.js            # 入口
     ├── App.vue            # 页面壳与四个入口
     ├── styles.css         # 基础样式
-    └── lib/
-        ├── db.js          # 六张表、schema 版本
-        ├── schedule.js    # 四档排期与每日队列
-        ├── mastery.js     # 掌握度公式与分档
-        └── ai.js          # BYOK 客户端（识题 / 归因 / 周报）
+    ├── lib/
+    │   ├── db.js          # 六张表、schema 版本
+    │   ├── schedule.js    # 四档排期与每日队列
+    │   ├── mastery.js     # 掌握度公式、分档与按当前时间重算
+    │   ├── attribute.js   # 五类错因与归一化
+    │   ├── review-service.js  # 今日队列、作答提交、错因确认、今日进度
+    │   └── ai.js          # BYOK 客户端（识题 / 归因 / 周报）
+    └── pages/
+        ├── today/         # 今日复习与示例数据
+        └── detail/        # 错题详情 / 错因确认抽屉
 ```
 
 `src/lib/` 是纯函数区，不 import 任何 UI，必须可单独测试。排期和掌握度这两块出错不会报错，只会安静地把学生带偏。
+`src/lib/review-service.js` 是可以跑真实 IndexedDB 的服务层：所有多步写入都包在 Dexie 事务里，测试用 `fake-indexeddb` 在 Node 里跑。
 
 ## 本地跑起来
 
@@ -75,7 +82,9 @@ npm install
 npm run dev
 ```
 
-浏览器打开终端提示的地址即可。构建：`npm run build`。
+浏览器打开终端提示的地址即可。构建：`npm run build`。测试：`npm test`（纯函数 + 服务层，用 `fake-indexeddb` 跑真实 Dexie，不需要开浏览器）。
+
+推送与 PR 会触发 GitHub Actions 跑 `npm ci && npm test && npm run build`，红了先修再合。
 
 ## 下一步（按优先级）
 

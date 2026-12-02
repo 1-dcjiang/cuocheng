@@ -1,11 +1,13 @@
 <script setup>
 import { onMounted, ref } from 'vue'
 import { db } from '../../lib/db'
-import { CAUSE_TYPES, causeLabel, normalizeCauses } from '../../lib/attribute'
+import { CAUSE_TYPES, causeLabel, normalizeCauses, summarize } from '../../lib/attribute'
 import { confirmAttribution } from '../../lib/review-service'
 
 const props = defineProps({
-  problemId: { type: Number, required: true }
+  problemId: { type: Number, required: true },
+  // 只读模式：从今日卡片的"题目详情"进来，只看不确认
+  readonly: { type: Boolean, default: false }
 })
 const emit = defineEmits(['close', 'confirmed'])
 
@@ -14,11 +16,18 @@ const candidates = ref([])
 const selected = ref('')
 const saving = ref(false)
 const error = ref('')
+const kpName = ref('')
+const causesText = ref('')
 
 onMounted(async () => {
   problem.value = await db.problems.get(props.problemId)
+  const kp = problem.value?.knowledgePointId
+    ? await db.knowledgePoints.get(problem.value.knowledgePointId)
+    : null
+  kpName.value = kp?.name || ''
   const attr = await db.attributions.where('problemId').equals(props.problemId).first()
   const normalized = normalizeCauses(attr?.causes)
+  causesText.value = normalized.length ? summarize(normalized) : ''
   candidates.value = normalized.length
     ? normalized
     : CAUSE_TYPES.map((t) => ({ type: t.key, label: t.label, reason: '' }))
@@ -56,37 +65,50 @@ async function confirm() {
 <template>
   <div class="overlay" @click.self="emit('close')">
     <section class="sheet">
-      <p class="eyebrow">错因确认</p>
+      <p class="eyebrow">{{ readonly ? '错题详情' : '错因确认' }}</p>
 
       <template v-if="problem">
         <p class="stem">{{ problem.stem }}</p>
         <div class="rows">
           <p><span>我的答案</span>{{ problem.studentAnswer || '—' }}</p>
           <p><span>正确答案</span>{{ problem.answer || '未识别，待手动补' }}</p>
+          <p v-if="kpName"><span>知识点</span>{{ kpName }}</p>
         </div>
       </template>
 
-      <p class="label">这次错在哪，选一个最像的</p>
-      <div class="causes">
-        <button
-          v-for="c in candidates"
-          :key="c.type"
-          :class="{ on: selected === c.type }"
-          @click="selected = c.type"
-        >
-          <strong>{{ c.label }}</strong>
-          <em v-if="c.reason">{{ c.reason }}</em>
-        </button>
-      </div>
+      <template v-if="readonly">
+        <p class="label">解析</p>
+        <p class="body">{{ problem?.analysis || '这题还没写解析，录题时可以补上' }}</p>
+        <p class="label">当时判定的错因</p>
+        <p class="body">{{ causesText || '尚未确认错因' }}</p>
+        <div class="actions">
+          <button class="ghost" @click="emit('close')">关闭</button>
+        </div>
+      </template>
 
-      <p v-if="error" class="error">{{ error }}</p>
+      <template v-else>
+        <p class="label">这次错在哪，选一个最像的</p>
+        <div class="causes">
+          <button
+            v-for="c in candidates"
+            :key="c.type"
+            :class="{ on: selected === c.type }"
+            @click="selected = c.type"
+          >
+            <strong>{{ c.label }}</strong>
+            <em v-if="c.reason">{{ c.reason }}</em>
+          </button>
+        </div>
 
-      <div class="actions">
-        <button class="ghost" @click="emit('close')">稍后</button>
-        <button class="primary" :disabled="saving" @click="confirm">
-          {{ saving ? '保存中…' : '确认，明天复习' }}
-        </button>
-      </div>
+        <p v-if="error" class="error">{{ error }}</p>
+
+        <div class="actions">
+          <button class="ghost" @click="emit('close')">稍后</button>
+          <button class="primary" :disabled="saving" @click="confirm">
+            {{ saving ? '保存中…' : '确认，明天复习' }}
+          </button>
+        </div>
+      </template>
     </section>
   </div>
 </template>
@@ -144,6 +166,12 @@ async function confirm() {
   margin: 20px 0 10px;
   color: var(--muted);
   font-size: 12px;
+}
+.body {
+  margin: 0 0 4px;
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.7;
 }
 .causes {
   display: flex;

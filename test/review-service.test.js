@@ -2,7 +2,7 @@ import 'fake-indexeddb/auto'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { db } from '../src/lib/db.js'
-import { confirmAttribution, submitAnswer } from '../src/lib/review-service.js'
+import { confirmAttribution, ensureTodayProgress, markAnsweredToday, submitAnswer } from '../src/lib/review-service.js'
 import { addDays, startOfDay } from '../src/lib/schedule.js'
 
 const toISO = (d) => new Date(d).toISOString()
@@ -119,4 +119,64 @@ test('确认错因：题目转 active 并生成次日排期', async () => {
 
   const attr = await db.attributions.where('problemId').equals(problemId).first()
   assert.equal(attr.confirmed, true)
+})
+
+test('逾期超过 14 天：答对也不升档，从第一档重排', async () => {
+  const due = new Date(BASE)
+  due.setDate(due.getDate() - 20)
+  const { reviewId, problemId } = await makeProblem({ due, stage: 3 })
+
+  const r = await submitAnswer({ reviewId, correct: true })
+  assert.equal(r.stale, true)
+  assert.equal(r.mastered, false, '欠太久的题不能直接判掌握')
+
+  const next = await db.reviews
+    .where('problemId')
+    .equals(problemId)
+    .filter((x) => x.status === 'pending')
+    .first()
+  assert.equal(next.stage, 1)
+})
+
+test('完成率只统计已到期的排期，不被未来排期拉低', async () => {
+  const { reviewId, kpId } = await makeProblem()
+
+  await submitAnswer({ reviewId, correct: true })
+
+  const kp = await db.knowledgePoints.get(kpId)
+  // 到期 1 条、已完成 1 条；刚生成的未来排期不进分母
+  assert.equal(kp.masteryParts.completion, 1)
+  assert.ok(kp.mastery > 0.95, '全对且按时完成，掌握度应接近满分')
+})
+
+test('今日进度跨刷新保持，分母不因完成而缩水', async () => {
+  const p0 = await ensureTodayProgress(5)
+  assert.equal(p0.total, 5)
+  assert.equal(p0.done, 0)
+
+  const p1 = await markAnsweredToday()
+  assert.equal(p1.done, 1)
+
+  // 做完一道、队列剩四道时再打开页面
+  const p2 = await ensureTodayProgress(4)
+  assert.equal(p2.total, 5, '总量应保持为今天一开始的队列长度')
+  assert.equal(p2.done, 1)
+
+  // 顺延题被顶上队列，剩余数仍是 5：分母不能再涨
+  const p3 = await ensureTodayProgress(5)
+  assert.equal(p3.total, 5)
+})
+
+test('归因入参是响应式代理也能入库（写库前摊平成纯数据）', async () => {
+  const { problemId, kpId } = await makeProblem({ status: 'pending_confirm' })
+  const cause = new Proxy(
+    { type: 'concept', label: '概念不清', reason: '去括号变了号', knowledgePointId: kpId },
+    {}
+  )
+
+  await confirmAttribution({ problemId, causes: [cause], knowledgePointId: kpId })
+
+  const attr = await db.attributions.where('problemId').equals(problemId).first()
+  assert.equal(attr.causes[0].type, 'concept')
+  assert.equal(Object.getPrototypeOf(attr.causes[0]) === Object.prototype, true, '入库的必须是普通对象')
 })

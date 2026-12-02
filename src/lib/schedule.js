@@ -16,6 +16,12 @@ export const DEFAULT_DAILY_LIMIT = 6
 /** 逾期合并上限，防止一次缺席造成任务雪崩 */
 export const CARRY_OVER_LIMIT = 3
 
+/**
+ * 逾期超过这个天数，视为"已经忘了"，作答后重新从第一档起算。
+ * 否则一道缺了两周的题还按原档位升，等于假装学生没忘。
+ */
+export const STALE_AFTER_DAYS = 14
+
 export function startOfDay(date = new Date()) {
   const d = new Date(date)
   d.setHours(0, 0, 0, 0)
