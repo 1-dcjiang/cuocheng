@@ -36,8 +36,9 @@ export function addDays(date, days) {
 
 /** 答对升一档，答错退回上一档 */
 export function nextStageIndex(index, correct) {
-  if (correct) return Math.min(index + 1, STAGES.length - 1)
-  return Math.max(index - 1, 0)
+  const i = Number.isFinite(index) ? index : 0
+  if (correct) return Math.min(i + 1, STAGES.length - 1)
+  return Math.max(i - 1, 0)
 }
 
 /** 按档位算下次到期日，从零点起算 */

@@ -12,15 +12,20 @@ export async function seedDemo(now = new Date()) {
 
   const kpIds = []
   const kps = [
-    { module: '一元一次方程', name: '移项与合并同类项', mastery: 0.32 },
-    { module: '整式乘法', name: '平方差公式', mastery: 0.45 },
-    { module: '一次函数', name: '解析式与取值', mastery: 0.62 },
-    { module: '有理数', name: '负数乘方', mastery: 0.28 }
+    { module: '一元一次方程', name: '移项与合并同类项', mastery: 0.32, parts: { recent: 0.3, completion: 0.5 } },
+    { module: '整式乘法', name: '平方差公式', mastery: 0.45, parts: { recent: 0.5, completion: 0.4 } },
+    { module: '一次函数', name: '解析式与取值', mastery: 0.62, parts: { recent: 0.7, completion: 0.5 } },
+    { module: '有理数', name: '负数乘方', mastery: 0.28, parts: { recent: 0.2, completion: 0.5 } }
   ]
   for (const k of kps) {
     kpIds.push(
       await db.knowledgePoints.add({
-        ...k,
+        module: k.module,
+        name: k.name,
+        mastery: k.mastery,
+        // 和真实写入保持一致：存 R/C 与时间戳，读时用 masteryNow 重算衰减
+        masteryParts: k.parts,
+        masteryAt: toISO(addDays(now, -3)),
         lastReviewAt: toISO(addDays(now, -3))
       })
     )

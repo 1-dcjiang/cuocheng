@@ -32,6 +32,21 @@ test('未来任务不进今日队列', () => {
   assert.equal(r.items.length, 1)
 })
 
+test('逾期按最早到期优先，不按掌握度', () => {
+  const r = buildDailyQueue([mk(day(-2), 0.1), mk(day(-5), 0.9)], { today: day(0) })
+  assert.equal(r.items[0].due.getTime(), day(-5).getTime())
+})
+
+test('同一天到期时，掌握度低的先做', () => {
+  const r = buildDailyQueue([mk(day(0), 0.6), mk(day(0), 0.2)], { today: day(0) })
+  assert.equal(r.items[0].mastery, 0.2)
+})
+
+test('档位缺失时按第一档处理，不产生 NaN', () => {
+  assert.equal(nextStageIndex(undefined, true), 1)
+  assert.equal(nextStageIndex(null, false), 0)
+})
+
 test('答对升一档，走满四档后保持在最后一档', () => {
   assert.equal(nextStageIndex(0, true), 1)
   assert.equal(nextStageIndex(3, true), 3)
