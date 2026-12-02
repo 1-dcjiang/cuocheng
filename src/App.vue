@@ -1,0 +1,37 @@
+<script setup>
+import { computed, ref } from 'vue'
+
+const tabs = [
+  { key: 'today', label: '今日复习', hint: '每天三到八道题，来自已录入错题的同类变式', todo: '今日队列与作答流程' },
+  { key: 'capture', label: '录题', hint: '拍照或粘贴题干，识题后确认错因', todo: '拍照、裁剪、识题与归因确认' },
+  { key: 'map', label: '薄弱点', hint: '按模块分组的掌握度，只给结论', todo: '知识点列表与三档配色' },
+  { key: 'profile', label: '档案', hint: 'Key 与端点配置、导出导入、周报', todo: 'Key 配置、JSON 导出、周报 PDF' }
+]
+
+const active = ref('today')
+const current = computed(() => tabs.find((t) => t.key === active.value))
+</script>
+
+<template>
+  <div class="app">
+    <main class="page">
+      <h1>{{ current.label }}</h1>
+      <p class="hint">{{ current.hint }}</p>
+      <div class="card">
+        <p class="card-title">待实现</p>
+        <p class="card-body">{{ current.todo }}</p>
+      </div>
+    </main>
+
+    <nav class="tabs">
+      <button
+        v-for="t in tabs"
+        :key="t.key"
+        :class="{ on: t.key === active }"
+        @click="active = t.key"
+      >
+        {{ t.label }}
+      </button>
+    </nav>
+  </div>
+</template>
