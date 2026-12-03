@@ -17,6 +17,11 @@ export const PROBLEM_TYPES = [
  * createdAt / module / knowledgePointId / type / status 为索引字段；
  * image 以 Blob 随记录存放（不索引）；knowledgePointId 入库时为 null，归因确认后由 B 回填。
  *
+ * status 必须是 pending_confirm：状态机是
+ * pending_identify → pending_confirm → active → mastered。
+ * 写成 'new' 会让今日复习的待确认入口（只扫 pending_confirm）看不到这道题，
+ * 录完永远进不了复习队列。
+ *
  * @param {{stem:string, answer?:string|null, module?:string|null, type?:string,
  *          imageBlob?:Blob|null, source?:'ai'|'manual', confidence?:number|null,
  *          kpCandidates?:string[]|null, now?:number}} input
@@ -48,7 +53,7 @@ export function buildProblemRecord(input) {
     module: module ?? null,
     knowledgePointId: null,
     type,
-    status: 'new',
+    status: 'pending_confirm',
     stem: stem.trim(),
     answer: answerText,
     image: imageBlob ?? null,

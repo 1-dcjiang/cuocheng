@@ -10,9 +10,9 @@
       <h3 style="margin-bottom: 8px;">{{ m.name }}</h3>
 
       <div v-for="kp in m.points" :key="kp.id" style="margin: 8px 0; display: flex; align-items: center; gap: 8px;">
-        <span :style="{ display: 'inline-block', width: '10px', height: '10px', borderRadius: '50%', background: colorOf(kp.mastery) }"></span>
+        <span :style="{ display: 'inline-block', width: '10px', height: '10px', borderRadius: '50%', background: colorOf(kp.display) }"></span>
         <span style="flex: 1;">{{ kp.name }}</span>
-        <span style="color: #888; font-size: 13px;">{{ labelOf(kp.mastery) }}</span>
+        <span style="color: #888; font-size: 13px;">{{ labelOf(kp.display) }}</span>
       </div>
     </div>
   </div>
@@ -21,7 +21,7 @@
 <script setup>
 import { ref, onMounted, computed } from 'vue'
 import { db } from '../../lib/db.js'
-import { bandOf } from '../../lib/mastery.js'
+import { bandOf, masteryNow } from '../../lib/mastery.js'
 
 const points = ref([])
 
@@ -34,7 +34,9 @@ const modules = computed(() => {
   for (const p of points.value) {
     const mod = p.module || '未分类'
     if (!groups[mod]) groups[mod] = []
-    groups[mod].push(p)
+    // 必须用 masteryNow 按当前时间重算衰减，不能读库里存的 old 值，
+    // 否则一个知识点放上一个月，颜色也不会变
+    groups[mod].push({ ...p, display: masteryNow(p) })
   }
   return Object.keys(groups).map((name) => ({ name, points: groups[name] }))
 })
