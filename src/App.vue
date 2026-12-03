@@ -1,7 +1,7 @@
 <script setup>
 import { computed, ref } from 'vue'
 import CapturePage from './pages/capture/CapturePage.vue'
-
+import ProfilePage from './pages/profile/ProfilePage.vue'  
 const tabs = [
   { key: 'today', label: '今日复习', hint: '每天三到八道题，来自已录入错题的同类变式', todo: '今日队列与作答流程' },
   { key: 'capture', label: '录题', hint: '拍照或粘贴题干，识题后确认错因', todo: '拍照、裁剪、识题与归因确认' },
@@ -19,6 +19,7 @@ const current = computed(() => tabs.find((t) => t.key === active.value))
       <h1>{{ current.label }}</h1>
       <p class="hint">{{ current.hint }}</p>
       <CapturePage v-if="active === 'capture'" />
+      <ProfilePage v-if="active === 'profile'" />
       <div v-else class="card">
         <p class="card-title">待实现</p>
         <p class="card-body">{{ current.todo }}</p>
