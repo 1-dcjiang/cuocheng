@@ -2,7 +2,7 @@ import 'fake-indexeddb/auto'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { db } from '../src/lib/db.js'
-import { confirmAttribution, ensureTodayProgress, markAnsweredToday, submitAnswer } from '../src/lib/review-service.js'
+import { confirmAttribution, ensureTodayProgress, loadTodayQueue, markAnsweredToday, submitAnswer } from '../src/lib/review-service.js'
 import { addDays, startOfDay } from '../src/lib/schedule.js'
 
 const toISO = (d) => new Date(d).toISOString()
@@ -181,4 +181,116 @@ test('归因入参是响应式代理也能入库（写库前摊平成纯数据�
   const attr = await db.attributions.where('problemId').equals(problemId).first()
   assert.equal(attr.causes[0].type, 'concept')
   assert.equal(Object.getPrototypeOf(attr.causes[0]) === Object.prototype, true, '入库的必须是普通对象')
+})
+
+test('确认时只给知识点名：同名已存在就复用，不存在才新建，并把题目挂上去', async () => {
+  const before = await db.knowledgePoints.count()
+  const a = await makeProblem({ status: 'pending_confirm', kp: false })
+  const b = await makeProblem({ status: 'pending_confirm', kp: false })
+
+  const r1 = await confirmAttribution({
+    problemId: a.problemId,
+    causes: [{ type: 'calc', label: '运算失误', reason: '' }],
+    knowledgePointName: ' 绝对值 ',
+    module: '有理数与运算'
+  })
+  const created = await db.knowledgePoints.get(r1.knowledgePointId)
+  assert.equal(created.name, '绝对值', '名字要去掉首尾空格')
+  assert.equal(created.module, '有理数与运算')
+  assert.equal((await db.problems.get(a.problemId)).knowledgePointId, created.id)
+  assert.equal(await db.knowledgePoints.count(), before + 1)
+
+  // 第二道题只差空格和大小写，必须复用同一条，不能又建一个
+  const r2 = await confirmAttribution({
+    problemId: b.problemId,
+    causes: [{ type: 'calc', label: '运算失误', reason: '' }],
+    knowledgePointName: '绝对 值',
+    module: '有理数与运算'
+  })
+  assert.equal(r2.knowledgePointId, created.id, '同名知识点应复用')
+  assert.equal(await db.knowledgePoints.count(), before + 1, '不能重复建知识点')
+  assert.equal((await db.problems.get(b.problemId)).knowledgePointId, created.id)
+})
+
+test('确认时既不给 id 也不给名字：题目保持未标注，不乱建知识点', async () => {
+  const before = await db.knowledgePoints.count()
+  const { problemId } = await makeProblem({ status: 'pending_confirm', kp: false })
+
+  const r = await confirmAttribution({
+    problemId,
+    causes: [{ type: 'reading', label: '审题偏差', reason: '' }]
+  })
+  assert.equal(r.knowledgePointId, null)
+  assert.equal((await db.problems.get(problemId)).knowledgePointId, null)
+  assert.equal(await db.knowledgePoints.count(), before)
+})
+
+test('第三档答对只是排到 14 天档，第四档答对才算掌握；掌握后再次确认错因重新排第一档', async () => {
+  const { problemId, kpId } = await makeProblem()
+  const nextPending = () =>
+    db.reviews.where('problemId').equals(problemId).filter((x) => x.status === 'pending').first()
+
+  for (let i = 0; i < 3; i++) {
+    const r = await nextPending()
+    await submitAnswer({ reviewId: r.id, correct: true })
+  }
+  // 三次答对：1 → 3 → 7 天档做完，必须真的排一次 14 天档，不能提前判掌握
+  assert.equal((await db.problems.get(problemId)).status, 'active')
+  const third = await nextPending()
+  assert.equal(third.stage, 3)
+  assert.equal(dayDiff(third.dueDate, TODAY()), 14, '第四档间隔 14 天')
+
+  const last = await submitAnswer({ reviewId: third.id, correct: true })
+  assert.equal(last.mastered, true)
+  assert.equal((await db.problems.get(problemId)).status, 'mastered')
+  assert.equal(await db.reviews.where('problemId').equals(problemId).filter((x) => x.status === 'pending').count(), 0)
+
+  // 已掌握的题又被重新确认错因：不能留下一道 active 却永远不再出现的题
+  await confirmAttribution({ problemId, causes: [{ type: 'calc', label: '运算失误', reason: '' }], knowledgePointId: kpId })
+
+  assert.equal((await db.problems.get(problemId)).status, 'active')
+  const again = await nextPending()
+  assert.ok(again, '重新确认后必须有一条待做排期')
+  assert.equal(again.stage, 0)
+})
+
+test('确认不存在的题目：抛错，不写任何东西', async () => {
+  const before = await db.attributions.count()
+  await assert.rejects(
+    () => confirmAttribution({ problemId: 999999, causes: [{ type: 'calc', label: '运算失误', reason: '' }] }),
+    /不存在/
+  )
+  assert.equal(await db.attributions.count(), before)
+})
+
+test('逾期补做名额按天算：补完三道后，第四道逾期当天不再顶上来', async () => {
+  // 这条用例对"今天已补做过几道"敏感，前面用例留下的作答会算进来，先清库
+  await Promise.all([
+    db.problems.clear(),
+    db.attributions.clear(),
+    db.knowledgePoints.clear(),
+    db.reviews.clear(),
+    db.attempts.clear(),
+    db.meta.clear()
+  ])
+  const overdueIds = []
+  for (let i = 0; i < 4; i++) {
+    const { reviewId } = await makeProblem({ due: addDays(TODAY(), -(i + 2)) })
+    overdueIds.push(reviewId)
+  }
+  await makeProblem({ due: TODAY() })
+
+  let q = await loadTodayQueue({ limit: 6 })
+  assert.equal(q.overdueTotal, 4)
+  assert.equal(q.carriedOver, 3)
+  assert.equal(q.items.length, 4, '三道逾期 + 一道今天到期')
+
+  // 队列按最早到期挑了三道（−5、−4、−3 天），把它们做掉；−2 天那道本来就该顺延
+  for (const id of overdueIds.slice(1)) await submitAnswer({ reviewId: id, correct: true })
+
+  q = await loadTodayQueue({ limit: 6 })
+  assert.equal(q.overdueTotal, 1, '还剩一道逾期')
+  assert.equal(q.carriedOver, 0, '今天的三个补做名额已经用完')
+  assert.equal(q.items.length, 1, '队列里只剩今天到期的那道，不能冒出第六道')
+  assert.equal(q.postponed, 1)
 })

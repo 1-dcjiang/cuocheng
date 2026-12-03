@@ -1,7 +1,10 @@
 import { db } from '../../lib/db'
 import { addDays, startOfDay } from '../../lib/schedule'
+// 模块名必须和录题页的白名单一致，否则地图上"有理数"和"有理数与运算"会分成两组
+import { MODULES } from '../../lib/ai'
 
 const toISO = (d) => new Date(d).toISOString()
+const M = { num: MODULES[0], eq: MODULES[1], poly: MODULES[2], fn: MODULES[3] }
 
 /**
  * 仅供 B 模块自测：没有录题功能时先造一批数据，把今日队列、逾期合并、
@@ -13,10 +16,10 @@ export async function seedDemo(now = new Date()) {
   const kpIds = []
   // parts 与展示值要自洽：地图按 masteryNow(kp) 重算，光给 mastery 数字会被覆盖掉
   const kps = [
-    { module: '一元一次方程', name: '移项与合并同类项', mastery: 0.32, parts: { recent: 0.2, completion: 0.2 } },
-    { module: '整式乘法', name: '平方差公式', mastery: 0.45, parts: { recent: 0.4, completion: 0.2 } },
-    { module: '一次函数', name: '解析式与取值', mastery: 0.62, parts: { recent: 0.7, completion: 0.2 } },
-    { module: '有理数', name: '负数乘方', mastery: 0.28, parts: { recent: 0.1, completion: 0.2 } }
+    { module: M.eq, name: '移项与合并同类项', mastery: 0.32, parts: { recent: 0.2, completion: 0.2 } },
+    { module: M.poly, name: '平方差公式', mastery: 0.45, parts: { recent: 0.4, completion: 0.2 } },
+    { module: M.fn, name: '解析式与取值', mastery: 0.62, parts: { recent: 0.7, completion: 0.2 } },
+    { module: M.num, name: '负数乘方', mastery: 0.28, parts: { recent: 0.1, completion: 0.2 } }
   ]
   for (const k of kps) {
     kpIds.push(
@@ -35,12 +38,12 @@ export async function seedDemo(now = new Date()) {
   const today = startOfDay(now)
 
   const pros = [
-    { module: '一元一次方程', knowledgePointId: kpIds[0], stem: '解方程：3x − 5 = 2x + 4，求 x。', answer: 'x = 9', studentAnswer: 'x = 3', due: today },
-    { module: '整式乘法', knowledgePointId: kpIds[1], stem: '计算：(x + 3)(x − 3)。', answer: 'x² − 9', studentAnswer: 'x² + 9', due: addDays(today, -2) },
-    { module: '一次函数', knowledgePointId: kpIds[2], stem: '已知一次函数 y = 2x + 1，当 x = 3 时 y 的值是多少？', answer: '7', studentAnswer: '5', due: today },
-    { module: '有理数', knowledgePointId: kpIds[3], stem: '计算：(−2)³ + 5。', answer: '−3', studentAnswer: '13', due: addDays(today, -5) },
-    { module: '有理数', knowledgePointId: kpIds[3], stem: '计算：−3² 的值。', answer: '−9', studentAnswer: '9', due: addDays(today, -6) },
-    { module: '整式乘法', knowledgePointId: kpIds[1], stem: '计算：(2x + 3)(2x − 3)。', answer: '4x² − 9', studentAnswer: '4x² + 9', due: addDays(today, -8) }
+    { module: M.eq, knowledgePointId: kpIds[0], stem: '解方程：3x − 5 = 2x + 4，求 x。', answer: 'x = 9', studentAnswer: 'x = 3', due: today },
+    { module: M.poly, knowledgePointId: kpIds[1], stem: '计算：(x + 3)(x − 3)。', answer: 'x² − 9', studentAnswer: 'x² + 9', due: addDays(today, -2) },
+    { module: M.fn, knowledgePointId: kpIds[2], stem: '已知一次函数 y = 2x + 1，当 x = 3 时 y 的值是多少？', answer: '7', studentAnswer: '5', due: today },
+    { module: M.num, knowledgePointId: kpIds[3], stem: '计算：(−2)³ + 5。', answer: '−3', studentAnswer: '13', due: addDays(today, -5) },
+    { module: M.num, knowledgePointId: kpIds[3], stem: '计算：−3² 的值。', answer: '−9', studentAnswer: '9', due: addDays(today, -6) },
+    { module: M.poly, knowledgePointId: kpIds[1], stem: '计算：(2x + 3)(2x − 3)。', answer: '4x² − 9', studentAnswer: '4x² + 9', due: addDays(today, -8) }
   ]
 
   for (const p of pros) {
@@ -72,7 +75,7 @@ export async function seedDemo(now = new Date()) {
     stem: '解方程：2(x − 1) = 3x + 4，求 x。',
     studentAnswer: 'x = 2',
     answer: 'x = −6',
-    module: '一元一次方程',
+    module: M.eq,
     knowledgePointId: null,
     type: '解答',
     status: 'pending_confirm'

@@ -27,6 +27,18 @@ test('每日上限截断，不因逾期无限加量', () => {
   assert.equal(r.postponed, 4)
 })
 
+test('逾期名额按天计：今天已补过三道，剩下的逾期当天不再顶上来', () => {
+  const items = [mk(day(-5)), mk(day(-3)), mk(day(-2)), mk(day(-1)), mk(day(0))]
+  const r = buildDailyQueue(items, { today: day(0), limit: 6, overdueDone: 3 })
+  assert.equal(r.overdueTotal, 4)
+  assert.equal(r.carriedOver, 0)
+  assert.equal(r.items.length, 1, '只剩今天到期的那道')
+  assert.equal(r.postponed, 4)
+
+  const half = buildDailyQueue(items, { today: day(0), limit: 6, overdueDone: 2 })
+  assert.equal(half.carriedOver, 1, '补过两道就只剩一个名额')
+})
+
 test('未来任务不进今日队列', () => {
   const r = buildDailyQueue([mk(day(3)), mk(day(0))], { today: day(0) })
   assert.equal(r.items.length, 1)

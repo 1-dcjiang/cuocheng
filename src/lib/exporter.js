@@ -56,11 +56,20 @@ export function downloadArchive() {
  * 从文件导入（第一版，先做最朴素的覆盖式导入）
  */
 export async function importArchive(file) {
-  const text = await file.text()
-  const archive = JSON.parse(text)
+  let archive
+  try {
+    archive = JSON.parse(await file.text())
+  } catch {
+    // 先解析再清库：不是档案的文件在这里就拦住，库还保持原样
+    throw new Error('不是有效的档案文件（JSON 解析失败），现有数据未动')
+  }
 
   if (!archive || !archive.data) {
-    throw new Error('档案格式不正确')
+    throw new Error('档案格式不正确，现有数据未动')
+  }
+  const fileVersion = Number(archive.schemaVersion) || 1
+  if (fileVersion > SCHEMA_VERSION) {
+    throw new Error(`档案来自更新的版本（v${fileVersion}），请先更新「错程」再导入；现有数据未动`)
   }
 
   const { data } = archive

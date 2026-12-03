@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { db } from '../src/lib/db.js'
 import { saveProblem } from '../src/pages/capture/store.js'
-import { confirmAttribution, countPendingConfirm, listPendingProblems } from '../src/lib/review-service.js'
+import { confirmAttribution, countPendingConfirm, listPendingProblems, submitAnswer } from '../src/lib/review-service.js'
 
 const toISO = (d) => new Date(d).toISOString()
 
@@ -59,4 +59,39 @@ test('录题 → 确认错因 → 生成次日排期，闭环走得通', async (
 
   const hoursToDue = (new Date(review.dueDate) - Date.now()) / 3600000
   assert.ok(hoursToDue > 0 && hoursToDue <= 48, '首条排期应落在次日附近')
+})
+
+// 跨模块契约：录题页只存 AI 给的知识点名（kpCandidates），knowledgePointId 入库时为 null。
+// 确认错因时必须把名字落成 knowledgePoints.id 并回填到题目，否则真实录进来的题
+// 永远"未标注知识点"：地图没有数据、掌握度无处更新，整个薄弱点闭环只剩示例数据能跑。
+
+test('录题（带知识点候选）→ 按名字确认 → 题目挂到知识点，作答后掌握度有地方落', async () => {
+  await resetDb()
+  const saved = await saveProblem({
+    stem: '解方程 2(x − 1) = 3x + 4',
+    answer: 'x = −6',
+    module: '一元一次方程（组）',
+    kpCandidates: ['去括号与移项', '一元一次方程的解法']
+  })
+  assert.equal(saved.knowledgePointId, null, '录题入库时知识点还没定')
+
+  await confirmAttribution({
+    problemId: saved.id,
+    causes: [{ type: 'calc', label: '运算失误', reason: '' }],
+    knowledgePointName: '去括号与移项',
+    module: '一元一次方程（组）'
+  })
+
+  const kps = await db.knowledgePoints.toArray()
+  assert.equal(kps.length, 1)
+  assert.equal(kps[0].name, '去括号与移项')
+  assert.equal(kps[0].module, '一元一次方程（组）')
+  assert.equal((await db.problems.get(saved.id)).knowledgePointId, kps[0].id, '题目必须回填知识点 id')
+
+  const review = await db.reviews.where('problemId').equals(saved.id).first()
+  await submitAnswer({ reviewId: review.id, correct: false })
+
+  const kpAfter = await db.knowledgePoints.get(kps[0].id)
+  assert.ok(kpAfter.masteryParts, '作答后掌握度的 R/C 要能落到这个知识点上')
+  assert.equal(kpAfter.masteryParts.recent, 0, '答错一次，近三次正确率为 0')
 })

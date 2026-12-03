@@ -21,6 +21,16 @@ const loadError = ref('')
 
 const progress = computed(() => (startTotal.value ? Math.round((answered.value / startTotal.value) * 100) : 0))
 const hasItems = computed(() => items.value.length > 0)
+// 队列空了有两种情况：本来就没事干，或者今天的事干完了——文案必须分开
+const allDone = computed(() => startTotal.value > 0 && answered.value >= startTotal.value)
+
+// 同一时刻只能有一个计时器：连着答两道时，上一道的计时器会把新提示清掉
+let toastTimer = null
+function showToast(msg) {
+  toast.value = msg
+  clearTimeout(toastTimer)
+  toastTimer = setTimeout(() => (toast.value = ''), 2600)
+}
 
 async function refresh({ silent = false } = {}) {
   if (!silent) loading.value = true
@@ -49,32 +59,35 @@ async function answer(item, correct) {
   busy.value = true
   try {
     const r = await submitAnswer({ reviewId: item.reviewId, correct })
-    const p = await markAnsweredToday()
-    if (p) {
-      startTotal.value = p.total
-      answered.value = p.done
-    }
-    toast.value = r.stale
-      ? '这道欠了太久，从头重新排。'
-      : r.mastered
-        ? '四档走满，这个知识点记为已掌握。'
-        : correct
-          ? '已记录。下次按排期再见。'
-          : '已记录。退回更短的间隔，明天再来一次。'
+    // 作答已经落库；进度环只是展示，它写失败不能反过来让学生以为"没提交成功"
+    try {
+      const p = await markAnsweredToday()
+      if (p) {
+        startTotal.value = p.total
+        answered.value = p.done
+      }
+    } catch { /* 进度写失败忽略，下次打开会按队列重算 */ }
+    showToast(
+      r.stale
+        ? '这道欠了太久，从头重新排。'
+        : r.mastered
+          ? '四档走满，这个知识点记为已掌握。'
+          : correct
+            ? '已记录。下次按排期再见。'
+            : '已记录。退回更短的间隔，明天再来一次。'
+    )
     await refresh({ silent: true })
   } catch (e) {
-    toast.value = e?.message || '提交失败，请重试'
+    showToast(e?.message || '提交失败，请重试')
   } finally {
     busy.value = false
-    setTimeout(() => (toast.value = ''), 2600)
   }
 }
 
 async function loadDemo() {
   const seeded = await seedDemo()
-  toast.value = seeded ? '已载入示例数据' : '已有数据，不重复载入'
+  showToast(seeded ? '已载入示例数据' : '已有数据，不重复载入')
   await refresh()
-  setTimeout(() => (toast.value = ''), 2600)
 }
 
 async function openPending() {
@@ -85,14 +98,13 @@ async function openPending() {
 
 async function onConfirmed() {
   detailId.value = null
-  toast.value = '已确认错因，明天进入今日复习'
+  showToast('已确认错因，明天进入今日复习')
   await refresh({ silent: true })
   // 还有待确认的，接着弹下一道，不用学生再点一次
   if (pendingIds.value.length) {
     detailReadonly.value = false
     detailId.value = pendingIds.value.shift()
   }
-  setTimeout(() => (toast.value = ''), 2600)
 }
 
 function openProblem(item) {
@@ -114,7 +126,12 @@ function openProblem(item) {
     </header>
 
     <p v-if="meta.overdueTotal > meta.carriedOver" class="notice">
-      有 {{ meta.overdueTotal }} 道逾期，今天只补 {{ meta.carriedOver }} 道，其余顺延——不让任务一次压垮你。
+      <template v-if="meta.carriedOver === 0">
+        还有 {{ meta.overdueTotal }} 道逾期，今天的补做名额已经用完，明天接着补——不让任务一次压垮你。
+      </template>
+      <template v-else>
+        有 {{ meta.overdueTotal }} 道逾期，今天只补 {{ meta.carriedOver }} 道，其余顺延——不让任务一次压垮你。
+      </template>
     </p>
     <p v-else-if="meta.overdueTotal > 0" class="notice">
       先清掉 {{ meta.overdueTotal }} 道欠账。
@@ -154,9 +171,15 @@ function openProblem(item) {
     </template>
 
     <div v-else class="empty-box">
-      <p class="empty-title">今天没有到期任务</p>
-      <p class="empty-body">等明天，或者先看看示例数据长什么样。</p>
-      <button class="primary wide" @click="loadDemo">载入示例数据</button>
+      <p class="empty-title">{{ allDone ? '今天的任务做完了' : '今天没有到期任务' }}</p>
+      <p class="empty-body">
+        {{ allDone
+          ? '明天再来，下次的间隔按你今天的表现自动排。'
+          : pendingCount
+            ? '上面还有新题等确认错因，确认后明天进复习。'
+            : '等明天，或者先看看示例数据长什么样。' }}
+      </p>
+      <button v-if="!allDone && !pendingCount" class="primary wide" @click="loadDemo">载入示例数据</button>
     </div>
 
     <transition name="fade">
