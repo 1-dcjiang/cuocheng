@@ -22,7 +22,20 @@ async function loadKnowledgePointStats(kpId, now = new Date()) {
 }
 
 /**
- * 今日队列。逾期优先、到期其次、掌握度低优先，逾期最多补三道。
+ * 今天已经补做了几道逾期题：今天的作答里，有几条对应的排期到期日在今天之前。
+ * "逾期最多补三道"要按天算，不能每刷新一次就重新给三个名额——
+ * 否则补完三道再刷新，第四道又顶上来，学生做完"今天的 5 道"还冒出第 6 道。
+ */
+async function countOverdueDoneToday(today) {
+  const start = startOfDay(today)
+  const todays = await db.attempts.where('createdAt').aboveOrEqual(toISO(start)).toArray()
+  if (!todays.length) return 0
+  const reviews = await db.reviews.bulkGet(todays.map((a) => a.reviewId))
+  return reviews.filter((r) => r && new Date(r.dueDate) < start).length
+}
+
+/**
+ * 今日队列。逾期优先、到期其次、掌握度低优先，逾期每天最多补三道（含今天已补的）。
  */
 export async function loadTodayQueue({ limit = DEFAULT_DAILY_LIMIT, today = new Date() } = {}) {
   const reviews = await db.reviews.filter((r) => r.status !== 'done').toArray()
@@ -52,7 +65,7 @@ export async function loadTodayQueue({ limit = DEFAULT_DAILY_LIMIT, today = new 
     })
     .filter((it) => it.problem)
 
-  const q = buildDailyQueue(items, { limit, today })
+  const q = buildDailyQueue(items, { limit, today, overdueDone: await countOverdueDoneToday(today) })
   return { ...q, totalDue: items.length }
 }
 
@@ -80,7 +93,10 @@ export async function submitAnswer({ reviewId, correct, duration = 0 }) {
       correct,
       from: now
     })
-    const mastered = correct && !stale && stageIndex === STAGES.length - 1
+    // "走满四档"是在第四档（14 天）上答对，不是被升到第四档就算：
+    // 原先按升档后的下标判，第三档答对就直接判掌握，14 天那一档从来没真考过
+    const atLastStage = (review.stage ?? 0) >= STAGES.length - 1
+    const mastered = correct && !stale && atLastStage
 
     if (!mastered) {
       await db.reviews.add({
@@ -127,11 +143,58 @@ export async function submitAnswer({ reviewId, correct, duration = 0 }) {
   })
 }
 
-/** 学生确认错因：落库、题目转 active、生成第一条排期 */
-export async function confirmAttribution({ problemId, causes, knowledgePointId }) {
+const normalizeName = (s) => String(s ?? '').replace(/\s+/g, '').toLowerCase()
+
+/**
+ * 把"知识点"落到一条 knowledgePoints 记录上：优先用 id；只给名字时复用同名的，没有就新建。
+ * 录题页只存了 AI 给的知识点名（kpCandidates），knowledgePointId 入库时是 null——
+ * 如果不在这里落成 id，题目永远挂不到知识点上，薄弱点地图与掌握度统计就全是空的。
+ * 必须在 confirmAttribution 的事务内调用（读-判重-写要么都成，要么都不成）。
+ */
+async function resolveKnowledgePoint({ id, name, module }) {
+  const n = Number(id)
+  if (id != null && id !== '' && Number.isInteger(n) && n >= 0) {
+    const kp = await db.knowledgePoints.get(n)
+    if (kp) return kp
+  }
+  const clean = typeof name === 'string' ? name.trim() : ''
+  if (!clean) return null
+  const all = await db.knowledgePoints.toArray()
+  const key = normalizeName(clean)
+  const mod = module || null
+  // 先找同模块同名的，再放宽到同名；初中数学同名知识点极少，宁可合并也不要"移项"建出三条
+  const found =
+    all.find((k) => normalizeName(k.name) === key && (k.module || null) === mod) ||
+    all.find((k) => normalizeName(k.name) === key)
+  if (found) return found
+  const newId = await db.knowledgePoints.add({
+    module: mod || '未分类',
+    name: clean,
+    mastery: null,
+    masteryParts: null,
+    masteryAt: null,
+    lastReviewAt: null
+  })
+  return { id: newId, name: clean, module: mod || '未分类' }
+}
+
+/**
+ * 学生确认错因：落库、题目转 active、生成第一条排期。
+ * knowledgePointId 与 knowledgePointName 二选一（都没有则沿用题目原有的），见 resolveKnowledgePoint。
+ */
+export async function confirmAttribution({
+  problemId,
+  causes,
+  knowledgePointId = null,
+  knowledgePointName = '',
+  module = null
+}) {
   // 归因、题目状态、首条排期三者要么一起写成，要么都不写
-  return db.transaction('rw', db.attributions, db.problems, db.reviews, async () => {
+  return db.transaction('rw', db.attributions, db.problems, db.reviews, db.knowledgePoints, async () => {
     const now = new Date()
+    const problem = await db.problems.get(problemId)
+    if (!problem) throw new Error('题目不存在或已被删除')
+
     const existing = await db.attributions.where('problemId').equals(problemId).first()
     // 调用方传进来的可能是 Vue 的响应式对象（Proxy），IndexedDB 无法结构化克隆，
     // 必须在写库前摊平成纯数据
@@ -141,9 +204,15 @@ export async function confirmAttribution({ problemId, causes, knowledgePointId }
       reason: typeof c.reason === 'string' ? c.reason : '',
       knowledgePointId: c.knowledgePointId ?? null
     }))
+    const kp = await resolveKnowledgePoint({
+      id: knowledgePointId ?? problem.knowledgePointId ?? plainCauses[0]?.knowledgePointId ?? null,
+      name: knowledgePointName,
+      module: module ?? problem.module ?? null
+    })
+    const kpId = kp?.id ?? null
     const payload = {
       problemId,
-      knowledgePointId,
+      knowledgePointId: kpId,
       causes: plainCauses,
       confirmed: true,
       confirmedAt: toISO(now)
@@ -151,15 +220,17 @@ export async function confirmAttribution({ problemId, causes, knowledgePointId }
     if (existing) await db.attributions.update(existing.id, payload)
     else await db.attributions.add({ ...payload, confidence: 0 })
 
-    const problem = await db.problems.get(problemId)
-    await db.problems.update(problemId, {
-      status: 'active',
-      knowledgePointId: knowledgePointId ?? problem?.knowledgePointId ?? null
-    })
+    await db.problems.update(problemId, { status: 'active', knowledgePointId: kpId })
 
-    const hasReview = await db.reviews.where('problemId').equals(problemId).first()
+    // 只看还没做的排期：题目若已走完四档（mastered）又被重新确认，
+    // 必须重新排第一档，否则会留下一道 active 却永远不再出现在队列里的题
+    const pendingReview = await db.reviews
+      .where('problemId')
+      .equals(problemId)
+      .filter((r) => r.status !== 'done')
+      .first()
     const firstDue = addDays(startOfDay(now), STAGES[0])
-    if (!hasReview) {
+    if (!pendingReview) {
       await db.reviews.add({
         problemId,
         dueDate: toISO(firstDue),
@@ -170,7 +241,7 @@ export async function confirmAttribution({ problemId, causes, knowledgePointId }
       })
     }
 
-    return { firstDueDate: firstDue }
+    return { firstDueDate: firstDue, knowledgePointId: kpId, knowledgePointName: kp?.name ?? '' }
   })
 }
 
