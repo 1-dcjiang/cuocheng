@@ -7,9 +7,12 @@ import { addDays, startOfDay } from '../src/lib/schedule.js'
 
 const toISO = (d) => new Date(d).toISOString()
 const BASE = new Date('2026-12-02T00:00:00')
-const diffDays = (a, b) => Math.round((new Date(a) - new Date(b)) / 86400000)
+// 排期从"今天零点"起算，测试的基准日期也必须跟着今天走，
+// 否则换一天跑（或过了 14 天重置线）断言就会漂
+const TODAY = () => startOfDay(new Date())
+const dayDiff = (a, b) => Math.round((new Date(a) - new Date(b)) / 86400000)
 
-async function makeProblem({ status = 'active', kp = true, due = BASE, stage = 0 } = {}) {
+async function makeProblem({ status = 'active', kp = true, due = TODAY(), stage = 0 } = {}) {
   let kpId = null
   if (kp) {
     kpId = await db.knowledgePoints.add({
@@ -58,7 +61,7 @@ test('答对：结掉本条排期，按第二档生成新排期', async () => {
     .filter((x) => x.status === 'pending')
     .first()
   assert.equal(next.stage, 1)
-  assert.equal(diffDays(next.dueDate, BASE), 3)
+  assert.equal(dayDiff(next.dueDate, TODAY()), 3)
 })
 
 test('答错：退回第一档并顺延一天', async () => {
@@ -72,7 +75,7 @@ test('答错：退回第一档并顺延一天', async () => {
     .filter((x) => x.status === 'pending')
     .first()
   assert.equal(next.stage, 1)
-  assert.equal(diffDays(next.dueDate, BASE), 4)
+  assert.equal(dayDiff(next.dueDate, TODAY()), 4)
 })
 
 test('同一条排期重复提交会被拒绝，不会多排一次', async () => {
@@ -108,7 +111,7 @@ test('确认错因：题目转 active 并生成次日排期', async () => {
   })
 
   const expected = addDays(startOfDay(new Date()), 1)
-  assert.equal(diffDays(res.firstDueDate, expected), 0)
+  assert.equal(dayDiff(res.firstDueDate, expected), 0)
 
   const problem = await db.problems.get(problemId)
   assert.equal(problem.status, 'active')
@@ -122,8 +125,7 @@ test('确认错因：题目转 active 并生成次日排期', async () => {
 })
 
 test('逾期超过 14 天：答对也不升档，从第一档重排', async () => {
-  const due = new Date(BASE)
-  due.setDate(due.getDate() - 20)
+  const due = addDays(TODAY(), -20)
   const { reviewId, problemId } = await makeProblem({ due, stage: 3 })
 
   const r = await submitAnswer({ reviewId, correct: true })
