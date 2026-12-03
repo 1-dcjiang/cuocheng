@@ -19,7 +19,7 @@ const current = computed(() => tabs.find((t) => t.key === active.value))
       <h1>{{ current.label }}</h1>
       <p class="hint">{{ current.hint }}</p>
       <CapturePage v-if="active === 'capture'" />
-      <ProfilePage v-if="active === 'profile'" />
+      <ProfilePage v-else-if="active === 'profile'" />
       <div v-else class="card">
         <p class="card-title">待实现</p>
         <p class="card-body">{{ current.todo }}</p>
