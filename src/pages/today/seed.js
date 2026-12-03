@@ -11,11 +11,12 @@ export async function seedDemo(now = new Date()) {
   if ((await db.problems.count()) > 0) return false
 
   const kpIds = []
+  // parts 与展示值要自洽：地图按 masteryNow(kp) 重算，光给 mastery 数字会被覆盖掉
   const kps = [
-    { module: '一元一次方程', name: '移项与合并同类项', mastery: 0.32, parts: { recent: 0.3, completion: 0.5 } },
-    { module: '整式乘法', name: '平方差公式', mastery: 0.45, parts: { recent: 0.5, completion: 0.4 } },
-    { module: '一次函数', name: '解析式与取值', mastery: 0.62, parts: { recent: 0.7, completion: 0.5 } },
-    { module: '有理数', name: '负数乘方', mastery: 0.28, parts: { recent: 0.2, completion: 0.5 } }
+    { module: '一元一次方程', name: '移项与合并同类项', mastery: 0.32, parts: { recent: 0.2, completion: 0.2 } },
+    { module: '整式乘法', name: '平方差公式', mastery: 0.45, parts: { recent: 0.4, completion: 0.2 } },
+    { module: '一次函数', name: '解析式与取值', mastery: 0.62, parts: { recent: 0.7, completion: 0.2 } },
+    { module: '有理数', name: '负数乘方', mastery: 0.28, parts: { recent: 0.1, completion: 0.2 } }
   ]
   for (const k of kps) {
     kpIds.push(

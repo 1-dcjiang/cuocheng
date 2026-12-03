@@ -11,7 +11,7 @@ test('buildProblemRecord：默认值与索引字段对齐 db.js', () => {
   assert.equal(r.module, null)
   assert.equal(r.knowledgePointId, null) // 归因确认后由 B 回填
   assert.equal(r.type, 'choice')
-  assert.equal(r.status, 'new')
+  assert.equal(r.status, 'pending_confirm')
   assert.equal(r.answer, null)
   assert.equal(r.image, null)
   assert.equal(r.source, 'manual')
@@ -60,7 +60,7 @@ test('saveProblem：写入注入的 problems 表并返回自增 id', async () =>
   assert.equal(r.id, 7)
   assert.equal(added.length, 1)
   assert.equal(added[0].stem, '题干')
-  assert.equal(added[0].status, 'new')
+  assert.equal(added[0].status, 'pending_confirm')
   assert.equal(r.createdAt, NOW)
 })
 
