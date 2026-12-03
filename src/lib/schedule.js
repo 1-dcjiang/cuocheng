@@ -67,12 +67,15 @@ export function nextDueDate({ stageIndex = 0, correct = false, from = new Date()
 
 /**
  * 每日队列：逾期优先，其次到期，再次掌握度低。
- * 逾期最多补 CARRY_OVER_LIMIT 道，其余顺延；总量不超过 limit。
+ * 逾期最多补 CARRY_OVER_LIMIT 道（以"今天"计，不是以"本次刷新"计），其余顺延；总量不超过 limit。
  *
  * @param {Array} items 每条至少含 { dueDate, mastery }
+ * @param {{limit?:number, today?:Date, overdueDone?:number}} opts
+ *   overdueDone：今天已经补做过几道逾期题。不传的话，补完三道再刷新页面，
+ *   第四道会顶上来，学生做完"今天的 5 道"又冒出第 6 道，进度环的分母跟着涨。
  * @returns {{ items: Array, overdueTotal: number, carriedOver: number, postponed: number }}
  */
-export function buildDailyQueue(items, { limit = DEFAULT_DAILY_LIMIT, today = new Date() } = {}) {
+export function buildDailyQueue(items, { limit = DEFAULT_DAILY_LIMIT, today = new Date(), overdueDone = 0 } = {}) {
   const t = startOfDay(today)
   const valid = items
     .map((it) => ({ ...it, due: new Date(it.dueDate) }))
@@ -86,7 +89,8 @@ export function buildDailyQueue(items, { limit = DEFAULT_DAILY_LIMIT, today = ne
     .filter((it) => it.due >= t && it.due <= endOfDay(today))
     .sort((a, b) => (a.mastery ?? 1) - (b.mastery ?? 1))
 
-  const carried = overdue.slice(0, CARRY_OVER_LIMIT)
+  const allowance = Math.max(0, CARRY_OVER_LIMIT - Math.max(0, overdueDone))
+  const carried = overdue.slice(0, allowance)
   const candidates = [...carried, ...dueToday]
 
   return {

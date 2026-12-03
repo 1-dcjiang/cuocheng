@@ -12,6 +12,10 @@ const props = defineProps({
 const emit = defineEmits(['close', 'confirmed'])
 
 const problem = ref(null)
+const missing = ref(false)
+// AI 给的候选（最多两个）：只用来排在前面、打个"AI 建议"的标，不限制选择
+const suggested = ref([])
+// 五类错因全量；AI 只给候选，学生认为不是那两类时必须能选别的
 const candidates = ref([])
 const selected = ref('')
 const saving = ref(false)
@@ -19,21 +23,86 @@ const error = ref('')
 const kpName = ref('')
 const causesText = ref('')
 
+// 知识点：库里已有的按模块分组；AI 识别出但库里没有的名字可以"新建"；也可以手动输入
+const kpGroups = ref([])
+const newKpNames = ref([])
+const kpChoice = ref('')
+const kpCustom = ref('')
+
+const isAiSuggested = (type) => suggested.value.some((c) => c.type === type)
+const normalizeName = (s) => String(s ?? '').replace(/\s+/g, '').toLowerCase()
+
 onMounted(async () => {
   problem.value = await db.problems.get(props.problemId)
-  const kp = problem.value?.knowledgePointId
-    ? await db.knowledgePoints.get(problem.value.knowledgePointId)
-    : null
-  kpName.value = kp?.name || ''
+  if (!problem.value) {
+    missing.value = true
+    return
+  }
+
   const attr = await db.attributions.where('problemId').equals(props.problemId).first()
   const normalized = normalizeCauses(attr?.causes)
+  suggested.value = normalized
   causesText.value = normalized.length ? summarize(normalized) : ''
-  candidates.value = normalized.length
-    ? normalized
-    : CAUSE_TYPES.map((t) => ({ type: t.key, label: t.label, reason: '' }))
+  const rest = CAUSE_TYPES.filter((t) => !normalized.some((c) => c.type === t.key)).map((t) => ({
+    type: t.key,
+    label: t.label,
+    reason: ''
+  }))
+  candidates.value = [...normalized, ...rest]
   // 不预选：让学生真的想一遍错在哪，否则"确认"会退化成连点两下
   selected.value = ''
+
+  if (props.readonly) {
+    const kp = problem.value.knowledgePointId
+      ? await db.knowledgePoints.get(problem.value.knowledgePointId)
+      : null
+    kpName.value = kp?.name || ''
+    return
+  }
+  await buildKpOptions(attr)
 })
+
+async function buildKpOptions(attr) {
+  const all = (await db.knowledgePoints.toArray()).slice()
+  const groups = new Map()
+  for (const k of all) {
+    const m = k.module || '未分类'
+    if (!groups.has(m)) groups.set(m, [])
+    groups.get(m).push({ id: k.id, name: k.name })
+  }
+  kpGroups.value = [...groups.entries()]
+    .sort((a, b) => String(a[0]).localeCompare(String(b[0]), 'zh'))
+    .map(([module, points]) => ({
+      module,
+      points: points.sort((a, b) => String(a.name).localeCompare(String(b.name), 'zh'))
+    }))
+
+  const have = new Set(all.map((k) => normalizeName(k.name)))
+  newKpNames.value = (problem.value.kpCandidates || [])
+    .filter((n) => typeof n === 'string' && n.trim() && !have.has(normalizeName(n)))
+    .map((n) => n.trim())
+
+  const fromCause = attr?.causes?.find((c) => c?.knowledgePointId != null)?.knowledgePointId
+  // 默认值：题目已挂的知识点 > 归因里带的 > AI 识别的第一个候选；都不然就留空，不逼学生选
+  kpChoice.value =
+    problem.value.knowledgePointId != null
+      ? `${problem.value.knowledgePointId}`
+      : fromCause != null
+        ? `${fromCause}`
+        : newKpNames.value.length
+          ? `new:${newKpNames.value[0]}`
+          : ''
+}
+
+// 下拉里选了已有知识点就用 id；选了"AI 识别（新建）"或手动输入了名字，就按名字去找/建
+function resolveKpChoice() {
+  const custom = kpCustom.value.trim()
+  if (custom) return { id: null, name: custom }
+  const v = kpChoice.value
+  if (!v) return { id: null, name: '' }
+  if (v.startsWith('new:')) return { id: null, name: v.slice(4) }
+  return { id: Number(v), name: '' }
+}
 
 async function confirm() {
   if (!selected.value) {
@@ -47,11 +116,14 @@ async function confirm() {
     label: causeLabel(selected.value),
     reason: ''
   }
+  const kp = resolveKpChoice()
   try {
     await confirmAttribution({
       problemId: props.problemId,
       causes: [cause],
-      knowledgePointId: problem.value?.knowledgePointId ?? cause.knowledgePointId ?? null
+      knowledgePointId: kp.id,
+      knowledgePointName: kp.name,
+      module: problem.value?.module ?? null
     })
     emit('confirmed')
   } catch (e) {
@@ -67,7 +139,14 @@ async function confirm() {
     <section class="sheet">
       <p class="eyebrow">{{ readonly ? '错题详情' : '错因确认' }}</p>
 
-      <template v-if="problem">
+      <template v-if="missing">
+        <p class="body">这道题不存在或已经被删除。</p>
+        <div class="actions">
+          <button class="ghost" @click="emit('close')">关闭</button>
+        </div>
+      </template>
+
+      <template v-else-if="problem">
         <p class="stem">{{ problem.stem }}</p>
         <div class="rows">
           <p><span>我的答案</span>{{ problem.studentAnswer || '—' }}</p>
@@ -76,7 +155,7 @@ async function confirm() {
         </div>
       </template>
 
-      <template v-if="readonly">
+      <template v-if="readonly && !missing">
         <p class="label">解析</p>
         <p class="body">{{ problem?.analysis || '这题还没写解析，录题时可以补上' }}</p>
         <p class="label">当时判定的错因</p>
@@ -86,7 +165,7 @@ async function confirm() {
         </div>
       </template>
 
-      <template v-else>
+      <template v-else-if="!missing">
         <p class="label">这次错在哪，选一个最像的</p>
         <div class="causes">
           <button
@@ -95,10 +174,26 @@ async function confirm() {
             :class="{ on: selected === c.type }"
             @click="selected = c.type"
           >
-            <strong>{{ c.label }}</strong>
+            <strong>
+              {{ c.label }}
+              <span v-if="isAiSuggested(c.type)" class="ai-tag">AI 建议</span>
+            </strong>
             <em v-if="c.reason">{{ c.reason }}</em>
           </button>
         </div>
+
+        <p class="label">这题考的是哪个知识点</p>
+        <select v-model="kpChoice" class="kp-select">
+          <option value="">不标注</option>
+          <optgroup v-for="g in kpGroups" :key="g.module" :label="g.module">
+            <option v-for="p in g.points" :key="p.id" :value="`${p.id}`">{{ p.name }}</option>
+          </optgroup>
+          <optgroup v-if="newKpNames.length" label="AI 识别的知识点">
+            <option v-for="n in newKpNames" :key="n" :value="`new:${n}`">{{ n }}</option>
+          </optgroup>
+        </select>
+        <input v-model="kpCustom" class="kp-custom" type="text" placeholder="列表里没有？直接输入知识点名" />
+        <p class="hint">知识点用来统计薄弱点地图，不确定就按 AI 给的来，也可以不标。</p>
 
         <p v-if="error" class="error">{{ error }}</p>
 
@@ -198,10 +293,42 @@ async function confirm() {
   font-size: 14px;
   font-weight: 600;
 }
+.ai-tag {
+  margin-left: 8px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(74, 158, 255, 0.14);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 500;
+}
 .causes em {
   color: var(--muted);
   font-size: 12px;
   font-style: normal;
+}
+.kp-select,
+.kp-custom {
+  width: 100%;
+  padding: 11px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 14px;
+  font-family: inherit;
+}
+.kp-custom {
+  margin-top: 8px;
+}
+.kp-custom::placeholder {
+  color: var(--muted);
+}
+.hint {
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
 }
 .error {
   margin: 12px 0 0;

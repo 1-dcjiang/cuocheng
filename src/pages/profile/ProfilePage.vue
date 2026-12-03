@@ -35,7 +35,10 @@ async function onExport() {
 
 async function onImport(event) {
   const file = event.target.files?.[0]
+  event.target.value = ''
   if (!file) return
+  // 导入是覆盖式：先清空再写入，不问一句就把现在的数据换掉了
+  if (!confirm(`将用「${file.name}」里的档案替换本机现有全部数据（题目、复习记录、进度），确定？`)) return
   try {
     await importArchive(file)
     message.value = '导入成功'
