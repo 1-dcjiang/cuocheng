@@ -22,6 +22,12 @@ export const CARRY_OVER_LIMIT = 3
  */
 export const STALE_AFTER_DAYS = 14
 
+/**
+ * 看答案就算放弃这道题的自证：静默按这个档位（第 3 档 = 7 天）重排。
+ * 学生已经见过答案，再做对说明不了什么，只能等七天后再考一次。
+ */
+export const REVEAL_STAGE_INDEX = 2
+
 export function startOfDay(date = new Date()) {
   const d = new Date(date)
   d.setHours(0, 0, 0, 0)
