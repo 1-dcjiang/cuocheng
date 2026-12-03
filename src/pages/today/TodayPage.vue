@@ -16,6 +16,8 @@ const detailId = ref(null)
 const detailReadonly = ref(false)
 const toast = ref('')
 const revealed = ref({})
+// 点过"看答案"的卡片：答案已经露给你了，这道题就不能再自证"做对了"
+const peeked = ref({})
 const busy = ref(false)
 const loadError = ref('')
 
@@ -84,8 +86,36 @@ async function answer(item, correct) {
   }
 }
 
-async function loadDemo() {
-  const seeded = await seedDemo()
+/**
+ * 看答案 = 放弃这道题的自证。
+ * 点了就把这条排期静默结掉、七天后重考，界面上不再给"做对了"——
+ * 学生已经知道答案了，再点"做对了"只是自欺，而且会把掌握度算虚高。
+ * 不弹提示、不解释规则：说破了变成了说教，这里只想让"看答案"这件事有代价。
+ */
+async function toggleAnswer(item) {
+  if (revealed.value[item.reviewId]) {
+    revealed.value[item.reviewId] = false
+    return
+  }
+  revealed.value[item.reviewId] = true
+  if (peeked.value[item.reviewId]) return
+  peeked.value[item.reviewId] = true
+  try {
+    await submitAnswer({ reviewId: item.reviewId, correct: false, revealed: true })
+    try {
+      const p = await markAnsweredToday()
+      if (p) {
+        startTotal.value = p.total
+        answered.value = p.done
+      }
+    } catch { /* 进度写失败忽略 */ }
+  } catch (e) {
+    // 另一个标签页已经提交过：不打扰，直接按"看过了"处理
+    if (!/已经提交过/.test(e?.message || '')) showToast(e?.message || '读取答案失败，请刷新重试')
+  }
+}
+
+async function loadDemo() {  const seeded = await seedDemo()
   showToast(seeded ? '已载入示例数据' : '已有数据，不重复载入')
   await refresh()
 }
@@ -156,17 +186,18 @@ function openProblem(item) {
         <p class="kp">{{ item.kpName }}<span v-if="item.problem.studentAnswer"> · 我当时填：{{ item.problem.studentAnswer }}</span></p>
 
         <div class="links">
-          <button class="link" @click="revealed[item.reviewId] = !revealed[item.reviewId]">
+          <button class="link" @click="toggleAnswer(item)">
             {{ revealed[item.reviewId] ? '收起答案' : '看答案' }}
           </button>
           <button class="link" @click="openProblem(item)">题目详情</button>
         </div>
         <p v-if="revealed[item.reviewId]" class="answer">正确答案：{{ item.problem.answer || '未识别到，请手动补' }}</p>
 
-        <div class="actions">
+        <div v-if="!peeked[item.reviewId]" class="actions">
           <button class="ghost" :disabled="busy" @click="answer(item, false)">没做对</button>
           <button class="primary" :disabled="busy" @click="answer(item, true)">做对了</button>
         </div>
+        <button v-else class="primary wide" @click="refresh()">下一道</button>
       </article>
     </template>
 

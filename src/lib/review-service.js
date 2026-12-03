@@ -1,5 +1,5 @@
 import { db } from './db.js'
-import { addDays, buildDailyQueue, DEFAULT_DAILY_LIMIT, endOfDay, startOfDay, STAGES, STALE_AFTER_DAYS, nextDueDate } from './schedule.js'
+import { addDays, buildDailyQueue, DEFAULT_DAILY_LIMIT, endOfDay, REVEAL_STAGE_INDEX, startOfDay, STAGES, STALE_AFTER_DAYS, nextDueDate } from './schedule.js'
 import { calcMastery, masteryNow, recentAccuracy } from './mastery.js'
 
 const toISO = (d) => new Date(d).toISOString()
@@ -72,8 +72,11 @@ export async function loadTodayQueue({ limit = DEFAULT_DAILY_LIMIT, today = new 
 /**
  * 提交一次作答：记作答、结掉本条排期、按规则生成下一条。
  * 走到最后一档并答对，视为掌握，不再排期。
+ *
+ * revealed=true：学生点过"看答案"。见过答案之后"做对了"说明不了什么，
+ * 所以恒定记成未掌握，按第 3 档（7 天）重排——不退回明天，也不当场判掌握。
  */
-export async function submitAnswer({ reviewId, correct, duration = 0 }) {
+export async function submitAnswer({ reviewId, correct, duration = 0, revealed = false }) {
   // 多步写入必须原子：中途失败会留下"作答已记、排期没结"的脏数据
   return db.transaction('rw', db.reviews, db.attempts, db.problems, db.knowledgePoints, async () => {
     const review = await db.reviews.get(reviewId)
@@ -82,21 +85,38 @@ export async function submitAnswer({ reviewId, correct, duration = 0 }) {
     if (review.status === 'done') throw new Error('这条复习已经提交过了')
 
     const now = new Date()
-    await db.attempts.add({ reviewId, correct, duration, createdAt: toISO(now) })
-    await db.reviews.update(reviewId, { status: 'done', result: correct ? 'correct' : 'wrong' })
+    const isCorrect = correct === true && !revealed
+    await db.attempts.add({
+      reviewId,
+      correct: isCorrect,
+      duration,
+      ...(revealed ? { revealed: true } : {}),
+      createdAt: toISO(now)
+    })
+    await db.reviews.update(reviewId, {
+      status: 'done',
+      result: revealed ? 'revealed' : isCorrect ? 'correct' : 'wrong'
+    })
 
     // 欠太久（>14 天）说明已经忘了，不按原档位继续，回到第一档重排
     const overdueDays = Math.round((startOfDay(now) - startOfDay(review.dueDate)) / 86400000)
     const stale = overdueDays > STALE_AFTER_DAYS
-    const { stageIndex, dueDate } = nextDueDate({
-      stageIndex: stale ? 0 : (review.stage ?? 0),
-      correct,
-      from: now
-    })
+    let stageIndex
+    let dueDate
+    if (revealed) {
+      stageIndex = REVEAL_STAGE_INDEX
+      dueDate = addDays(startOfDay(now), STAGES[REVEAL_STAGE_INDEX])
+    } else {
+      ;({ stageIndex, dueDate } = nextDueDate({
+        stageIndex: stale ? 0 : (review.stage ?? 0),
+        correct: isCorrect,
+        from: now
+      }))
+    }
     // "走满四档"是在第四档（14 天）上答对，不是被升到第四档就算：
     // 原先按升档后的下标判，第三档答对就直接判掌握，14 天那一档从来没真考过
     const atLastStage = (review.stage ?? 0) >= STAGES.length - 1
-    const mastered = correct && !stale && atLastStage
+    const mastered = isCorrect && !stale && atLastStage
 
     if (!mastered) {
       await db.reviews.add({
@@ -139,7 +159,7 @@ export async function submitAnswer({ reviewId, correct, duration = 0 }) {
       }
     }
 
-    return { dueDate, mastered, mastery, stale }
+    return { dueDate, mastered, mastery, stale, revealed: !!revealed }
   })
 }
 
