@@ -263,6 +263,42 @@ test('确认不存在的题目：抛错，不写任何东西', async () => {
   assert.equal(await db.attributions.count(), before)
 })
 
+test('看答案后提交：记成没掌握，排到七天后，不在当天或次日重考', async () => {
+  const { reviewId, problemId, kpId } = await makeProblem()
+
+  const r = await submitAnswer({ reviewId, correct: false, revealed: true })
+  assert.equal(r.mastered, false)
+  assert.equal(r.revealed, true)
+
+  const old = await db.reviews.get(reviewId)
+  assert.equal(old.result, 'revealed')
+
+  const next = await db.reviews.where('problemId').equals(problemId).filter((x) => x.status === 'pending').first()
+  assert.equal(next.stage, 2, '按第三档（7 天）重排')
+  assert.equal(dayDiff(next.dueDate, TODAY()), 7)
+
+  const attempt = await db.attempts.where('reviewId').equals(reviewId).first()
+  assert.equal(attempt.correct, false, '看过答案的作答不能算对')
+  assert.equal(attempt.revealed, true)
+
+  const kp = await db.knowledgePoints.get(kpId)
+  assert.equal(kp.masteryParts.recent, 0, '掌握度要按"没做出来"记，不能虚高')
+})
+
+test('看答案后即使错传 correct=true 也不判掌握', async () => {
+  const { problemId } = await makeProblem({ stage: 3 })
+  const reviewId = await db.reviews
+    .where('problemId')
+    .equals(problemId)
+    .filter((x) => x.status === 'pending')
+    .first()
+    .then((r) => r.id)
+
+  const r = await submitAnswer({ reviewId, correct: true, revealed: true })
+  assert.equal(r.mastered, false)
+  assert.equal((await db.problems.get(problemId)).status, 'active')
+})
+
 test('逾期补做名额按天算：补完三道后，第四道逾期当天不再顶上来', async () => {
   // 这条用例对"今天已补做过几道"敏感，前面用例留下的作答会算进来，先清库
   await Promise.all([
