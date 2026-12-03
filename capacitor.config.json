@@ -1,0 +1,12 @@
+{
+  "appId": "com.cuocheng.app",
+  "appName": "错程",
+  "webDir": "dist",
+  "android": {
+    "allowMixedContent": false,
+    "backgroundColor": "#12161c"
+  },
+  "server": {
+    "androidScheme": "https"
+  }
+}

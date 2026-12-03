@@ -3,16 +3,25 @@
  * 我们没有后端，也不中转请求。
  *
  * 三个环节只接受 JSON 输出：字段缺失填 null，不允许自由发挥。
+ *
+ * A 模块实现版（12.2 契约）：
+ *   identify(image) → { stem, answer, module, kpCandidates, confidence } | throw ERR
+ * 既有导出（常量 / ERR / PROMPTS / Key 与端点存取 / requestJSON / parseJSON）全部保留，
+ * B（归因）、C（周报）继续通过 requestJSON({ prompt, image? }) 复用超时与重试。
  */
 
 const KEY_STORAGE = 'cuocheng.apiKey'
 const ENDPOINT_STORAGE = 'cuocheng.endpoint'
+const MODEL_STORAGE = 'cuocheng.model'
 
 export const DEFAULT_PROVIDER = {
   name: '智谱',
   endpoint: 'https://open.bigmodel.cn/api/paas/v4/chat/completions',
   model: ''
 }
+
+/** 默认视觉模型：与智谱默认端点配套的免费视觉模型 */
+export const DEFAULT_MODEL = 'glm-4v-flash'
 
 export const REQUEST_TIMEOUT = 20000
 export const MAX_RETRY = 1
@@ -25,6 +34,14 @@ export const ERR = {
   BAD_JSON: 'bad_json',
   NETWORK: 'network'
 }
+
+/** 四个冻结模块名（本期范围：七上至八上代数）。识别结果不在白名单内一律 null。 */
+export const MODULES = [
+  '有理数与运算',
+  '一元一次方程（组）',
+  '整式乘法与因式分解',
+  '一次函数'
+]
 
 export function getApiKey() {
   return localStorage.getItem(KEY_STORAGE) || ''
@@ -44,10 +61,21 @@ export function setEndpoint(url) {
   else localStorage.removeItem(ENDPOINT_STORAGE)
 }
 
+export function getModel() {
+  return localStorage.getItem(MODEL_STORAGE) || DEFAULT_MODEL
+}
+
+export function setModel(model) {
+  if (model) localStorage.setItem(MODEL_STORAGE, model)
+  else localStorage.removeItem(MODEL_STORAGE)
+}
+
 export const PROMPTS = {
   identify:
     '你是初中数学题目识别器。只输出 JSON：{stem, answer, module, knowledgePointCandidates, confidence}。' +
-    '无法确定的字段填 null，禁止编造答案，禁止输出 JSON 以外的任何文字。',
+    '无法确定的字段填 null，禁止编造答案，禁止输出 JSON 以外的任何文字。' +
+    `module 只能取：${MODULES.join('、')}；图中没有印刷答案时 answer 必须为 null。` +
+    'confidence 为 0 到 1 的小数，表示对题干识别的把握；图片模糊看不清时如实给低值。',
   attribute:
     '你是错因分析器。只输出 JSON：{causes:[{type, reason, knowledgePoint}]}，causes 最多两项。' +
     '无法判断时返回空数组，禁止编造理由。',
@@ -55,24 +83,231 @@ export const PROMPTS = {
     '根据本周复习统计写一段三百字以内的评述与下周重点，不夸大效果，不给出提分承诺。'
 }
 
+/** 带错误码的 Error；code ∈ ERR，UI 按码分文案 */
+function makeError(code, message, extra = {}) {
+  const err = new Error(message)
+  err.code = code
+  Object.assign(err, extra)
+  return err
+}
+
+/** HTTP 状态 → 错误码与是否可重试 */
+function classifyStatus(status, bodyText) {
+  const snippet = String(bodyText || '').slice(0, 200)
+  if (status === 401 || status === 403) {
+    return { code: ERR.INVALID_KEY, retryable: false, message: `Key 无效或无权限（HTTP ${status}）${snippet ? '：' + snippet : ''}` }
+  }
+  if (status === 402) {
+    return { code: ERR.QUOTA, retryable: false, message: `账户余额或配额不足（HTTP 402）${snippet ? '：' + snippet : ''}` }
+  }
+  if (status === 429) {
+    return { code: ERR.QUOTA, retryable: true, message: '请求过于频繁或配额受限（HTTP 429），稍后重试' }
+  }
+  if (status >= 500) {
+    return { code: ERR.NETWORK, retryable: true, message: `服务商暂时不可用（HTTP ${status}）` }
+  }
+  return { code: ERR.NETWORK, retryable: false, message: `请求被拒绝（HTTP ${status}）${snippet ? '：' + snippet : ''}` }
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+
 /**
- * 发起一次 JSON 请求。TODO: 接入具体服务商的请求格式、超时与重试。
+ * 发起一次 JSON 请求：20s 超时（AbortController），失败重试一次（共最多两次尝试）。
+ * 可重试：网络错误 / 超时 / 5xx / 429 / BAD_JSON；不重试：401/403/402/其他 4xx / 未配置 Key。
+ *
  * 注意：走 Web 时受同源策略约束，只对接支持浏览器直连的服务商；
  * 走 Capacitor 原生 HTTP 时由原生层发出，不受 CORS 限制。
+ *
+ * @param {{prompt:string, image?:string, model?:string,
+ *          fetchImpl?:Function, timeoutMs?:number, retryDelayMs?:number,
+ *          validate?:Function}} args
+ *   image 为 JPEG dataURL；validate(obj) 返回 false 时按 BAD_JSON 处理（可重试）。
+ * @returns {Promise<object>} 解析后的 JSON 对象
  */
-export async function requestJSON({ prompt, image }) {
-  throw new Error('not implemented')
+export async function requestJSON({ prompt, image, model, fetchImpl, timeoutMs, retryDelayMs, validate } = {}) {
+  const apiKey = getApiKey()
+  if (!apiKey) {
+    throw makeError(ERR.INVALID_KEY, '未配置 API Key：请先在档案页或录题页引导中填写 Key 与端点')
+  }
+  const endpoint = getEndpoint()
+  const doFetch = fetchImpl || globalThis.fetch
+  if (typeof doFetch !== 'function') {
+    throw makeError(ERR.NETWORK, '当前环境不支持 fetch')
+  }
+  const limit = timeoutMs ?? REQUEST_TIMEOUT
+  const delay = retryDelayMs ?? 400
+  const attempts = MAX_RETRY + 1
+
+  const content = image
+    ? [
+        { type: 'text', text: '请按系统指令处理这张题目图片，只输出 JSON。' },
+        { type: 'image_url', image_url: { url: image } }
+      ]
+    : '请按系统指令输出。'
+  const body = JSON.stringify({
+    model: model || getModel(),
+    messages: [
+      { role: 'system', content: prompt },
+      { role: 'user', content }
+    ],
+    temperature: 0
+  })
+
+  let lastErr = null
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), limit)
+    let res
+    try {
+      res = await doFetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+        body,
+        signal: controller.signal
+      })
+    } catch (e) {
+      lastErr = controller.signal.aborted
+        ? makeError(ERR.TIMEOUT, `请求超过 ${Math.round(limit / 1000)} 秒未响应`)
+        : makeError(ERR.NETWORK, '网络请求失败：请检查网络连接或服务商端点')
+      lastErr.cause = e
+      if (attempt < attempts) { await sleep(delay); continue }
+      break
+    } finally {
+      clearTimeout(timer)
+    }
+
+    if (!res.ok) {
+      let text = ''
+      try { text = await res.text() } catch { /* 忽略读体失败 */ }
+      const c = classifyStatus(res.status, text)
+      lastErr = makeError(c.code, c.message, { status: res.status })
+      if (!c.retryable) break
+      if (attempt < attempts) { await sleep(delay); continue }
+      break
+    }
+
+    let obj
+    try {
+      const data = await res.json()
+      let text = data?.choices?.[0]?.message?.content
+      if (Array.isArray(text)) text = text.map((p) => (typeof p === 'string' ? p : p?.text || '')).join('')
+      if (typeof text !== 'string' || !text.trim()) {
+        throw makeError(ERR.BAD_JSON, '模型未返回内容')
+      }
+      obj = parseJSON(text)
+      if (validate && !validate(obj)) {
+        throw makeError(ERR.BAD_JSON, '模型返回缺少必要字段（可能图片模糊无法识别）')
+      }
+    } catch (e) {
+      lastErr = e?.code ? e : makeError(ERR.BAD_JSON, '模型未返回合法 JSON')
+      if (attempt < attempts) { await sleep(delay); continue }
+      break
+    }
+    return obj
+  }
+  lastErr.attempts = attempts
+  throw lastErr
 }
 
 /**
  * 把模型返回的文本解析成对象。解析失败抛 BAD_JSON，由调用方降级。
+ * 容错：整体 JSON / ```json 围栏 / 前后夹杂说明文字时取第一个配平的花括号块。
  */
 export function parseJSON(text) {
-  try {
-    return JSON.parse(text.replace(/^```(?:json)?/, '').replace(/```$/, '').trim())
-  } catch {
+  const bad = () => {
     const err = new Error('模型未返回合法 JSON')
     err.code = ERR.BAD_JSON
-    throw err
+    return err
   }
+  if (typeof text !== 'string') throw bad()
+  let s = text.trim()
+  // 去掉围栏（允许 ```json 与 ``` 之间有换行）
+  const fence = /```(?:json)?\s*([\s\S]*?)```/i.exec(s)
+  if (fence) s = fence[1].trim()
+  try {
+    return JSON.parse(s)
+  } catch { /* 继续尝试提取 */ }
+  // 从第一个 { 起做字符串感知的括号配平
+  const start = s.indexOf('{')
+  if (start >= 0) {
+    let depth = 0
+    let inStr = false
+    let esc = false
+    for (let i = start; i < s.length; i++) {
+      const ch = s[i]
+      if (inStr) {
+        if (esc) esc = false
+        else if (ch === '\\') esc = true
+        else if (ch === '"') inStr = false
+        continue
+      }
+      if (ch === '"') inStr = true
+      else if (ch === '{') depth++
+      else if (ch === '}') {
+        depth--
+        if (depth === 0) {
+          try {
+            return JSON.parse(s.slice(start, i + 1))
+          } catch {
+            throw bad()
+          }
+        }
+      }
+    }
+  }
+  throw bad()
+}
+
+/**
+ * 识别结果规范化：五字段恒在，缺字段/非法值一律 null，绝不补造。
+ * 兼容模型输出 knowledgePointCandidates 或 kpCandidates 两种键名。
+ * @param {object} raw parseJSON 的产物
+ * @returns {{stem:string|null, answer:string|null, module:string|null, kpCandidates:string[]|null, confidence:number|null}}
+ */
+export function normalizeIdentify(raw) {
+  const o = raw && typeof raw === 'object' ? raw : {}
+  const stem = typeof o.stem === 'string' && o.stem.trim() ? o.stem.trim() : null
+
+  let answer = null
+  if (typeof o.answer === 'string' && o.answer.trim()) answer = o.answer.trim()
+  else if (typeof o.answer === 'number' && Number.isFinite(o.answer)) answer = String(o.answer)
+
+  const module = MODULES.includes(o.module) ? o.module : null
+
+  const rawKp = Array.isArray(o.knowledgePointCandidates) ? o.knowledgePointCandidates
+    : Array.isArray(o.kpCandidates) ? o.kpCandidates : null
+  let kpCandidates = null
+  if (rawKp) {
+    const list = [...new Set(rawKp.filter((k) => typeof k === 'string' && k.trim()).map((k) => k.trim()))].slice(0, 5)
+    if (list.length) kpCandidates = list
+  }
+
+  let confidence = null
+  if (typeof o.confidence === 'number' && Number.isFinite(o.confidence)) {
+    confidence = Math.min(1, Math.max(0, o.confidence))
+  }
+
+  return { stem, answer, module, kpCandidates, confidence }
+}
+
+/**
+ * 识题（冻结契约）：image 为 JPEG dataURL（长边 ≤1280、质量 0.8）。
+ * 内部走 requestJSON：20s 超时、失败重试一次；两次均失败抛最后一次错误（err.code ∈ ERR）。
+ * stem 为空的"合法 JSON"视为识别失败（BAD_JSON，可重试）——模糊图由此平滑降级。
+ *
+ * @param {string} image
+ * @param {{fetchImpl?:Function, timeoutMs?:number, retryDelayMs?:number, model?:string}} [opts] 测试/调参注入
+ * @returns {Promise<{stem:string|null, answer:string|null, module:string|null, kpCandidates:string[]|null, confidence:number|null}>}
+ */
+export async function identify(image, opts = {}) {
+  if (typeof image !== 'string' || !image.startsWith('data:image/')) {
+    throw new TypeError('identify(image): 需要图片 dataURL（先经 image.js 压缩）')
+  }
+  const raw = await requestJSON({
+    prompt: PROMPTS.identify,
+    image,
+    validate: (o) => !!o && typeof o.stem === 'string' && !!o.stem.trim(),
+    ...opts
+  })
+  return normalizeIdentify(raw)
 }
