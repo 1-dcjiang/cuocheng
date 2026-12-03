@@ -8,7 +8,7 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "node tests/run-all.mjs",
+    "test": "node tests/run-all.mjs && node --test \"test/*.test.js\"",
     "cap:sync": "npm run build && cap sync android",
     "cap:open": "cap open android",
     "android:debug": "cd android && gradlew assembleDebug"
@@ -22,6 +22,7 @@
   "devDependencies": {
     "@capacitor/cli": "^7.0.0",
     "@vitejs/plugin-vue": "^5.2.1",
+    "fake-indexeddb": "^6.2.8",
     "vite": "^6.0.7"
   },
   "pnpm": {

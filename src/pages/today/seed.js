@@ -1,0 +1,92 @@
+import { db } from '../../lib/db'
+import { addDays, startOfDay } from '../../lib/schedule'
+
+const toISO = (d) => new Date(d).toISOString()
+
+/**
+ * 仅供 B 模块自测：没有录题功能时先造一批数据，把今日队列、逾期合并、
+ * 归因确认三条路径跑通。真数据接上后这套代码可以删。
+ */
+export async function seedDemo(now = new Date()) {
+  if ((await db.problems.count()) > 0) return false
+
+  const kpIds = []
+  const kps = [
+    { module: '一元一次方程', name: '移项与合并同类项', mastery: 0.32, parts: { recent: 0.3, completion: 0.5 } },
+    { module: '整式乘法', name: '平方差公式', mastery: 0.45, parts: { recent: 0.5, completion: 0.4 } },
+    { module: '一次函数', name: '解析式与取值', mastery: 0.62, parts: { recent: 0.7, completion: 0.5 } },
+    { module: '有理数', name: '负数乘方', mastery: 0.28, parts: { recent: 0.2, completion: 0.5 } }
+  ]
+  for (const k of kps) {
+    kpIds.push(
+      await db.knowledgePoints.add({
+        module: k.module,
+        name: k.name,
+        mastery: k.mastery,
+        // 和真实写入保持一致：存 R/C 与时间戳，读时用 masteryNow 重算衰减
+        masteryParts: k.parts,
+        masteryAt: toISO(addDays(now, -3)),
+        lastReviewAt: toISO(addDays(now, -3))
+      })
+    )
+  }
+
+  const today = startOfDay(now)
+
+  const pros = [
+    { module: '一元一次方程', knowledgePointId: kpIds[0], stem: '解方程：3x − 5 = 2x + 4，求 x。', answer: 'x = 9', studentAnswer: 'x = 3', due: today },
+    { module: '整式乘法', knowledgePointId: kpIds[1], stem: '计算：(x + 3)(x − 3)。', answer: 'x² − 9', studentAnswer: 'x² + 9', due: addDays(today, -2) },
+    { module: '一次函数', knowledgePointId: kpIds[2], stem: '已知一次函数 y = 2x + 1，当 x = 3 时 y 的值是多少？', answer: '7', studentAnswer: '5', due: today },
+    { module: '有理数', knowledgePointId: kpIds[3], stem: '计算：(−2)³ + 5。', answer: '−3', studentAnswer: '13', due: addDays(today, -5) },
+    { module: '有理数', knowledgePointId: kpIds[3], stem: '计算：−3² 的值。', answer: '−9', studentAnswer: '9', due: addDays(today, -6) },
+    { module: '整式乘法', knowledgePointId: kpIds[1], stem: '计算：(2x + 3)(2x − 3)。', answer: '4x² − 9', studentAnswer: '4x² + 9', due: addDays(today, -8) }
+  ]
+
+  for (const p of pros) {
+    const pid = await db.problems.add({
+      createdAt: toISO(addDays(now, -7)),
+      rawText: p.stem,
+      stem: p.stem,
+      studentAnswer: p.studentAnswer,
+      answer: p.answer,
+      module: p.module,
+      knowledgePointId: p.knowledgePointId,
+      type: '解答',
+      status: 'active'
+    })
+    await db.reviews.add({
+      problemId: pid,
+      dueDate: toISO(p.due),
+      stage: 0,
+      status: 'pending',
+      result: null,
+      createdAt: toISO(addDays(now, -7))
+    })
+  }
+
+  // 一道待确认错因的题，用来走归因链路
+  const pendingId = await db.problems.add({
+    createdAt: toISO(now),
+    rawText: '解方程：2(x − 1) = 3x + 4',
+    stem: '解方程：2(x − 1) = 3x + 4，求 x。',
+    studentAnswer: 'x = 2',
+    answer: 'x = −6',
+    module: '一元一次方程',
+    knowledgePointId: null,
+    type: '解答',
+    status: 'pending_confirm'
+  })
+
+  await db.attributions.add({
+    problemId: pendingId,
+    knowledgePointId: kpIds[0],
+    causes: [
+      { type: 'calc', label: '运算失误', reason: '去括号后移项方向弄反', knowledgePointId: kpIds[0] },
+      { type: 'concept', label: '概念不清', reason: '等式两边同加减的规则没吃透', knowledgePointId: kpIds[0] }
+    ],
+    confirmed: false,
+    confidence: 0.72
+  })
+
+  return true
+}
