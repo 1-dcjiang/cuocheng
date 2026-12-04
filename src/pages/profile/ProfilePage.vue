@@ -1,70 +1,46 @@
 <template>
-  <div style="padding: 24px; font-size: 16px; line-height: 1.8; color: #222;">
-    <h2 style="font-size: 26px; margin: 0 0 16px;">设置与档案</h2>
+  <div class="pf">
+    <header class="pf-head">
+      <h2>⚙️ 设置与档案</h2>
+      <p class="pf-sub">配置 AI 服务、管理你的学习数据</p>
+    </header>
 
-    <!-- API 配置 -->
-    <section style="border: 1px solid #ddd; border-radius: 8px; padding: 16px; margin-bottom: 20px;">
-      <h3 style="font-size: 19px; margin: 0 0 12px;">API 配置（BYOK）</h3>
-      <p style="color: #888; font-size: 14px; margin: 0 0 12px;">
+    <section class="pf-card">
+      <h3 class="pf-title">API 配置（BYOK）</h3>
+      <p class="pf-note">
         Key 只保存在你自己的设备上，不上传服务器。默认引导智谱免费档。
       </p>
 
-      <div style="margin-bottom: 10px;">
-        <label style="display: block; margin-bottom: 4px;">API Key</label>
-        <input
-          v-model="apiKey"
-          type="text"
-          placeholder="粘贴你的 API Key"
-          style="width: 100%; padding: 8px; font-size: 15px; box-sizing: border-box;"
-        />
-      </div>
+      <label class="pf-label">API Key</label>
+      <input v-model="apiKey" type="text" class="pf-input" placeholder="粘贴你的 API Key" />
 
-      <div style="margin-bottom: 10px;">
-        <label style="display: block; margin-bottom: 4px;">服务端点</label>
-        <input
-          v-model="endpoint"
-          type="text"
-          style="width: 100%; padding: 8px; font-size: 15px; box-sizing: border-box;"
-        />
-      </div>
+      <label class="pf-label">服务端点</label>
+      <input v-model="endpoint" type="text" class="pf-input" />
 
-      <div style="margin-bottom: 12px;">
-        <label style="display: block; margin-bottom: 4px;">模型</label>
-        <input
-          v-model="model"
-          type="text"
-          style="width: 100%; padding: 8px; font-size: 15px; box-sizing: border-box;"
-        />
-      </div>
+      <label class="pf-label">模型</label>
+      <input v-model="model" type="text" class="pf-input" />
 
-      <button @click="saveConfig" style="font-size: 16px; padding: 8px 18px; cursor: pointer;">
-        保存配置
-      </button>
+      <button class="pf-btn pf-btn-primary" @click="saveConfig">保存配置</button>
     </section>
 
-    <!-- 数据管理 -->
-    <section style="border: 1px solid #ddd; border-radius: 8px; padding: 16px;">
-      <h3 style="font-size: 19px; margin: 0 0 12px;">数据管理</h3>
+    <section class="pf-card">
+      <h3 class="pf-title">数据管理</h3>
 
-      <div style="margin-bottom: 12px;">
-        <button @click="onExport" style="font-size: 16px; padding: 8px 18px; cursor: pointer;">
-          导出档案
-        </button>
-        <span style="color: #888; font-size: 14px; margin-left: 8px;">导出文件不含 API Key</span>
+      <div class="pf-row">
+        <button class="pf-btn pf-btn-primary" @click="onExport">导出档案</button>
+        <span class="pf-tip">导出文件不含 API Key</span>
       </div>
 
-      <div style="margin-bottom: 12px;">
-        <input type="file" accept=".json" @change="onImport" style="font-size: 15px;" />
+      <div class="pf-row">
+        <input type="file" accept=".json" @change="onImport" class="pf-file" />
       </div>
 
-      <div>
-        <button @click="onClear" style="font-size: 16px; padding: 8px 18px; cursor: pointer; color: #d33;">
-          清空全部数据
-        </button>
+      <div class="pf-row">
+        <button class="pf-btn pf-btn-danger" @click="onClear">清空全部数据</button>
       </div>
     </section>
 
-    <p v-if="message" style="margin-top: 20px; font-size: 16px;">{{ message }}</p>
+    <p v-if="message" class="pf-msg">{{ message }}</p>
   </div>
 </template>
 
@@ -125,3 +101,109 @@ async function onClear() {
   }
 }
 </script>
+
+<style scoped>
+.pf {
+  padding: 24px 20px 40px;
+  background: linear-gradient(180deg, #f8fafd 0%, #f4f6fa 100%);
+  min-height: 100%;
+  font-size: 16px;
+  color: #1f2d3d;
+}
+.pf-head h2 {
+  margin: 0 0 4px;
+  font-size: 26px;
+}
+.pf-sub {
+  margin: 0 0 20px;
+  color: #7a8899;
+  font-size: 15px;
+}
+.pf-card {
+  background: linear-gradient(180deg, #fefdfb 0%, #fbfaf7 100%);
+  border: 1px solid #eef1f5;
+  border-left: 4px solid #3b82f6;
+  border-radius: 14px;
+  padding: 20px;
+  margin-bottom: 16px;
+  box-shadow: 0 2px 10px rgba(31, 45, 61, 0.06);
+}
+.pf-title {
+  margin: 0 0 12px;
+  font-size: 19px;
+  color: #1f2d3d;
+  padding-left: 10px;
+  border-left: 3px solid #3b82f6;
+}
+.pf-note {
+  margin: 0 0 14px;
+  color: #8a95a5;
+  font-size: 14px;
+  line-height: 1.6;
+}
+.pf-label {
+  display: block;
+  margin: 12px 0 6px;
+  font-size: 15px;
+  color: #39485a;
+}
+.pf-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 10px 12px;
+  font-size: 15px;
+  border: 1px solid #dde3ea;
+  border-radius: 9px;
+  background: #ffffff;
+  color: #1f2d3d;
+  transition: border-color 0.2s, box-shadow 0.2s;
+}
+.pf-input:focus {
+  outline: none;
+  border-color: #3b82f6;
+  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.15);
+}
+.pf-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 12px 0;
+}
+.pf-tip {
+  color: #8a95a5;
+  font-size: 14px;
+}
+.pf-file {
+  font-size: 15px;
+}
+.pf-btn {
+  font-size: 16px;
+  padding: 10px 20px;
+  border: 0;
+  border-radius: 10px;
+  cursor: pointer;
+  transition: transform 0.1s, box-shadow 0.2s;
+}
+.pf-btn:active {
+  transform: scale(0.98);
+}
+.pf-btn-primary {
+  background: linear-gradient(135deg, #4f8ef7 0%, #3b82f6 100%);
+  color: #fff;
+  box-shadow: 0 2px 8px rgba(59, 130, 246, 0.28);
+  margin-top: 16px;
+}
+.pf-btn-danger {
+  background: linear-gradient(135deg, #f77b7b 0%, #e74c3c 100%);
+  color: #fff;
+  box-shadow: 0 2px 8px rgba(231, 76, 60, 0.25);
+}
+.pf-msg {
+  margin-top: 20px;
+  padding: 12px 16px;
+  background: #eef5ff;
+  border-radius: 10px;
+  color: #2563c9;
+  font-size: 15px;
+}
+</style>
