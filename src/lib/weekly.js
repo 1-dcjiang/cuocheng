@@ -1,27 +1,19 @@
 import { db } from './db.js'
+import { causeLabel } from './attribute.js'
 
-/**
- * 取某个时间点所在周的周一 00:00（本地时间）
- */
 function startOfWeek(date) {
   const d = new Date(date)
-  const day = d.getDay() // 0=周日, 1=周一 ...
-  const diff = day === 0 ? 6 : day - 1 // 让周一成为一周起点
+  const day = d.getDay()
+  const diff = day === 0 ? 6 : day - 1
   d.setDate(d.getDate() - diff)
   d.setHours(0, 0, 0, 0)
   return d
 }
 
-/**
- * 生成本周统计
- * @param {Date} [now]
- * @returns {Promise<object>}
- */
 export async function buildWeeklyReport(now = new Date()) {
   const weekStart = startOfWeek(now)
   const weekStartMs = weekStart.getTime()
 
-  // ---- 本周作答 ----
   const allAttempts = await db.attempts.toArray()
   const weekAttempts = allAttempts.filter(
     (a) => new Date(a.createdAt).getTime() >= weekStartMs
@@ -29,20 +21,42 @@ export async function buildWeeklyReport(now = new Date()) {
 
   const totalAttempts = weekAttempts.length
   const correctAttempts = weekAttempts.filter((a) => a.correct === true).length
-  // 没做出来 = 总作答 - 做对的（这样 "看答案" 的情况也会被算进去）
   const notMastered = totalAttempts - correctAttempts
 
-  // ---- 本周复习任务完成率 ----
   const allReviews = await db.reviews.toArray()
   const weekReviews = allReviews.filter(
     (r) => new Date(r.dueDate).getTime() >= weekStartMs
   )
   const doneReviews = weekReviews.filter((r) => r.status === 'done').length
-  const completionRate = weekReviews.length
-    ? doneReviews / weekReviews.length
-    : 0
+  const completionRate = weekReviews.length ? doneReviews / weekReviews.length : 0
 
-  // ---- 薄弱知识点（掌握度 < 0.7 的，即 weak 或 consolidating）----
+  // ---------- 错因统计（真数据）----------
+  const reviewMap = {}
+  for (const r of allReviews) reviewMap[r.id] = r
+
+  const attributions = await db.attributions.toArray()
+  const attrByProblem = {}
+  for (const a of attributions) attrByProblem[a.problemId] = a
+
+  const causeCount = {}
+  for (const att of weekAttempts) {
+    if (att.correct === true) continue
+    const review = reviewMap[att.reviewId]
+    if (!review) continue
+    const attr = attrByProblem[review.problemId]
+    if (!attr || !Array.isArray(attr.causes)) continue
+    for (const c of attr.causes) {
+      const key = c.type || c.key
+      if (!key) continue
+      causeCount[key] = (causeCount[key] || 0) + 1
+    }
+  }
+
+  const causeStats = Object.keys(causeCount)
+    .map((key) => ({ key, label: causeLabel(key), count: causeCount[key] }))
+    .sort((a, b) => b.count - a.count)
+
+  // ---------- 薄弱知识点 ----------
   const points = await db.knowledgePoints.toArray()
   const weakPoints = points
     .filter((p) => (p.mastery ?? 0) < 0.7)
@@ -50,22 +64,27 @@ export async function buildWeeklyReport(now = new Date()) {
     .slice(0, 5)
     .map((p) => ({ name: p.name, mastery: p.mastery ?? 0 }))
 
-  // ---- 本周活跃天数 ----
+  // ---------- 活跃天数 ----------
   const activeDays = new Set(
     weekAttempts.map((a) => new Date(a.createdAt).toDateString())
   ).size
 
-  // ---- 本地模板评述（不依赖 AI，AI 挂了也能出）----
+  // ---------- 本地模板评述 ----------
   const nextFocus = weakPoints.length
     ? weakPoints.slice(0, 3).map((p) => p.name).join('、')
     : '暂无薄弱知识点'
+
+  const topCause = causeStats[0]
+  const causeText = topCause
+    ? `错题主要集中在「${topCause.label}」（${topCause.count} 次），`
+    : ''
 
   const comment =
     totalAttempts === 0
       ? '本周还没有复习记录，下周先从「录题」开始吧。'
       : `本周完成 ${totalAttempts} 道复习，正确 ${correctAttempts} 道` +
         `（正确率 ${Math.round((correctAttempts / totalAttempts) * 100)}%），` +
-        `活跃 ${activeDays} 天。下周重点：${nextFocus}。`
+        `活跃 ${activeDays} 天。${causeText}下周重点：${nextFocus}。`
 
   return {
     weekStart: weekStart.toISOString(),
@@ -76,6 +95,7 @@ export async function buildWeeklyReport(now = new Date()) {
     doneReviews,
     totalReviews: weekReviews.length,
     activeDays,
+    causeStats,
     weakPoints,
     comment
   }
