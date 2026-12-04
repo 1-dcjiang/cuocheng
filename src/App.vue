@@ -3,13 +3,15 @@ import { computed, ref } from 'vue'
 import TodayPage from './pages/today/TodayPage.vue'
 import CapturePage from './pages/capture/CapturePage.vue'
 import ProfilePage from './pages/profile/ProfilePage.vue'
+import WeeklyPage from './pages/weekly/WeeklyPage.vue' 
 import MapPage from './pages/map/MapPage.vue'
 
 const tabs = [
   { key: 'today', label: '今日复习', hint: '每天三到八道题，从已录错题里按到期与掌握度挑出来', todo: '今日队列与作答流程' },
   { key: 'capture', label: '录题', hint: '拍照或粘贴题干，识题后确认错因', todo: '拍照、裁剪、识题与归因确认' },
   { key: 'map', label: '薄弱点', hint: '按模块分组的掌握度，只给结论', todo: '知识点列表与三档配色' },
-  { key: 'profile', label: '档案', hint: 'Key 与端点配置、导出导入、周报', todo: 'Key 配置、JSON 导出、周报 PDF' }
+  { key: 'profile', label: '档案', hint: 'Key 与端点配置、导出导入、周报', todo: 'Key 配置、JSON 导出、周报 PDF' },
+  { key: 'weekly', label: '周报', hint: '本周复习情况与下周重点', todo: '本周统计与周报导出' }
 ]
 
 const active = ref('today')
@@ -27,6 +29,7 @@ const current = computed(() => tabs.find((t) => t.key === active.value))
         <CapturePage v-if="active === 'capture'" />
         <ProfilePage v-else-if="active === 'profile'" />
         <MapPage v-else-if="active === 'map'" />
+        <WeeklyPage v-else-if="active === 'weekly'" />
         <div v-else class="card">
           <p class="card-title">待实现</p>
           <p class="card-body">{{ current.todo }}</p>
