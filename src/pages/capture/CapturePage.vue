@@ -287,7 +287,9 @@ async function doSave() {
       imageBlob: preview.value?.blob || null,
       source: formSource.value,
       confidence: formConfidence.value,
-      kpCandidates: formKp.value
+      // Vue 的 ref 会把数组包成响应式 Proxy，IndexedDB 无法结构化克隆 Proxy，
+      // 必须摊平成普通数组再入库，否则 DataCloneError: [object Array] could not be cloned
+      kpCandidates: Array.isArray(formKp.value) ? [...formKp.value] : null
     })
     emit('saved', record)
     notify('已入库，可在复习流程中继续归因', 'ok')
