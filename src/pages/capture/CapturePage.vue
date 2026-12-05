@@ -488,7 +488,7 @@ onBeforeUnmount(() => {
         </label>
         <p class="hint-text">
           默认智谱：在 open.bigmodel.cn 注册并创建 Key，免费视觉模型 glm-4v-flash 即可识题。
-          换其他服务商需支持 OpenAI 兼容格式与浏览器直连（CORS）。
+          换其他服务商需支持 OpenAI 兼容格式；App 内不受跨域限制，浏览器版另需支持浏览器直连（CORS）。
         </p>
         <div class="row">
           <button class="primary" @click="saveSettings">保存</button>
