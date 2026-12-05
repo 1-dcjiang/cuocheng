@@ -50,10 +50,11 @@ keystore 与密码**不进仓库**。
 1. **相机**：首次进入「拍照」会弹系统相机授权；拒绝后页面给出文案并引导
    「图片 / 粘贴」，不崩溃。WebView 的 getUserMedia 依赖 MainActivity 补丁，
    升级 Capacitor 大版本时重查该补丁。
-2. **BYOK 直连与 CORS**：WebView 源为 `https://localhost`，识题请求直连服务商。
-   若服务商 CORS 不放行该源，错误会归类为 `network`，页面按既定策略重试一次后
-   转手动录入——链路不中断。逃生通道（本期未接）：Capacitor 原生 HTTP 插件，
-   由原生层发请求不受 CORS 限制。
+2. **BYOK 直连与 CORS**：App 内识题请求走 Capacitor 原生 HTTP（`src/lib/native-http.js`，
+   用 `@capacitor/core` 自带的 `CapacitorHttp`，无需新增插件或改原生工程），不受 CORS
+   限制，智谱可直接用。浏览器版仍走 WebView/浏览器 fetch，若服务商 CORS 不放行该源，
+   错误会归类为 `network`，页面按既定策略重试一次后转手动录入——链路不中断。
+   改动 `src/lib/ai.js` 的请求通道后，须重新 `npx cap sync android` 才会进包。
 3. **隐私口径**：与 README 一致——学习数据只存本机；启用 AI 时题目图片在调用
    那一刻直连用户自选服务商，我们不中转、不留存。相机权限仅用于录题取景。
 4. **Key 存储**：localStorage（WebView 持久化），不进 IndexedDB、不进仓库；

@@ -10,6 +10,8 @@
  * B（归因）、C（周报）继续通过 requestJSON({ prompt, image? }) 复用超时与重试。
  */
 
+import { getRuntimeFetch } from './native-http.js'
+
 const KEY_STORAGE = 'cuocheng.apiKey'
 const ENDPOINT_STORAGE = 'cuocheng.endpoint'
 const MODEL_STORAGE = 'cuocheng.model'
@@ -115,8 +117,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
  * 发起一次 JSON 请求：20s 超时（AbortController），失败重试一次（共最多两次尝试）。
  * 可重试：网络错误 / 超时 / 5xx / 429 / BAD_JSON；不重试：401/403/402/其他 4xx / 未配置 Key。
  *
- * 注意：走 Web 时受同源策略约束，只对接支持浏览器直连的服务商；
- * 走 Capacitor 原生 HTTP 时由原生层发出，不受 CORS 限制。
+ * 通道：浏览器走 fetch，受同源策略约束，只对接支持浏览器直连的服务商；
+ * Capacitor App 内自动改走原生 HTTP（native-http.js），不受 CORS 限制——
+ * 智谱的预检不放行 WebView 源，不接原生通道时手机上识题必然报"网络请求失败"。
  *
  * @param {{prompt:string, image?:string, model?:string,
  *          fetchImpl?:Function, timeoutMs?:number, retryDelayMs?:number,
@@ -130,7 +133,8 @@ export async function requestJSON({ prompt, image, model, fetchImpl, timeoutMs, 
     throw makeError(ERR.INVALID_KEY, '未配置 API Key：请先在档案页或录题页引导中填写 Key 与端点')
   }
   const endpoint = getEndpoint()
-  const doFetch = fetchImpl || globalThis.fetch
+  // App 内走原生 HTTP（绕开 WebView 跨域限制），浏览器走原生 fetch；见 native-http.js
+  const doFetch = fetchImpl || getRuntimeFetch()
   if (typeof doFetch !== 'function') {
     throw makeError(ERR.NETWORK, '当前环境不支持 fetch')
   }
@@ -163,10 +167,13 @@ export async function requestJSON({ prompt, image, model, fetchImpl, timeoutMs, 
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
         body,
-        signal: controller.signal
+        signal: controller.signal,
+        // 原生通道不认 signal，靠这个数值设连接/读取超时（见 native-http.js）
+        timeoutMs: limit
       })
     } catch (e) {
-      lastErr = controller.signal.aborted
+      const timedOut = controller.signal.aborted || e?.name === 'TimeoutError'
+      lastErr = timedOut
         ? makeError(ERR.TIMEOUT, `请求超过 ${Math.round(limit / 1000)} 秒未响应`)
         : makeError(ERR.NETWORK, '网络请求失败：请检查网络连接或服务商端点')
       lastErr.cause = e
