@@ -14,6 +14,7 @@ export async function buildWeeklyReport(now = new Date()) {
   const weekStart = startOfWeek(now)
   const weekStartMs = weekStart.getTime()
 
+  // -------- 本周作答 --------
   const allAttempts = await db.attempts.toArray()
   const weekAttempts = allAttempts.filter(
     (a) => new Date(a.createdAt).getTime() >= weekStartMs
@@ -23,6 +24,7 @@ export async function buildWeeklyReport(now = new Date()) {
   const correctAttempts = weekAttempts.filter((a) => a.correct === true).length
   const notMastered = totalAttempts - correctAttempts
 
+  // -------- 本周复习任务 --------
   const allReviews = await db.reviews.toArray()
   const weekReviews = allReviews.filter(
     (r) => new Date(r.dueDate).getTime() >= weekStartMs
@@ -30,7 +32,7 @@ export async function buildWeeklyReport(now = new Date()) {
   const doneReviews = weekReviews.filter((r) => r.status === 'done').length
   const completionRate = weekReviews.length ? doneReviews / weekReviews.length : 0
 
-  // ---------- 错因统计（真数据）----------
+  // -------- 错因统计（真实数据）--------
   const reviewMap = {}
   for (const r of allReviews) reviewMap[r.id] = r
 
@@ -56,7 +58,7 @@ export async function buildWeeklyReport(now = new Date()) {
     .map((key) => ({ key, label: causeLabel(key), count: causeCount[key] }))
     .sort((a, b) => b.count - a.count)
 
-  // ---------- 薄弱知识点 ----------
+  // -------- 薄弱知识点 --------
   const points = await db.knowledgePoints.toArray()
   const weakPoints = points
     .filter((p) => (p.mastery ?? 0) < 0.7)
@@ -64,27 +66,44 @@ export async function buildWeeklyReport(now = new Date()) {
     .slice(0, 5)
     .map((p) => ({ name: p.name, mastery: p.mastery ?? 0 }))
 
-  // ---------- 活跃天数 ----------
+  // -------- 活跃天数 --------
   const activeDays = new Set(
     weekAttempts.map((a) => new Date(a.createdAt).toDateString())
   ).size
 
-  // ---------- 本地模板评述 ----------
+  // -------- 本地模板评述（AI 教练诊断）--------
   const nextFocus = weakPoints.length
     ? weakPoints.slice(0, 3).map((p) => p.name).join('、')
-    : '暂无薄弱知识点'
-
-  const topCause = causeStats[0]
-  const causeText = topCause
-    ? `错题主要集中在「${topCause.label}」（${topCause.count} 次），`
     : ''
 
-  const comment =
-    totalAttempts === 0
-      ? '本周还没有复习记录，下周先从「录题」开始吧。'
-      : `本周完成 ${totalAttempts} 道复习，正确 ${correctAttempts} 道` +
-        `（正确率 ${Math.round((correctAttempts / totalAttempts) * 100)}%），` +
-        `活跃 ${activeDays} 天。${causeText}下周重点：${nextFocus}。`
+  const topCause = causeStats[0]
+  const totalCauseCount = causeStats.reduce((s, c) => s + c.count, 0)
+
+  let comment
+  if (totalAttempts === 0) {
+    comment = '这周还没有复习记录，下周先从「录题」开始，把错题存进来吧。'
+  } else {
+    const rate = Math.round((correctAttempts / totalAttempts) * 100)
+    const parts = []
+    parts.push(
+      `这周你完成了 ${totalAttempts} 道复习，做对 ${correctAttempts} 道（正确率 ${rate}%），坚持了 ${activeDays} 天。`
+    )
+
+    if (topCause) {
+      const pct = totalCauseCount
+        ? Math.round((topCause.count / totalCauseCount) * 100)
+        : 0
+      parts.push(
+        `错得最多的是「${topCause.label}」，出现 ${topCause.count} 次，占了全部错误的 ${pct}%——这是下周最该堵住的漏洞。`
+      )
+    }
+
+    if (nextFocus) {
+      parts.push(`建议下周重点巩固：${nextFocus}。`)
+    }
+
+    comment = parts.join('')
+  }
 
   return {
     weekStart: weekStart.toISOString(),
