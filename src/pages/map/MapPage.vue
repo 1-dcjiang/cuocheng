@@ -27,7 +27,7 @@
       </div>
     </section>
 
-    <!-- 弹窗：该知识点下的错题 -->
+    <!-- 弹窗：该知识点下的错题 + 错因分布 -->
     <div v-if="active" class="mp-mask" @click.self="closeDetail">
       <div class="mp-modal">
         <div class="mp-modal-head">
@@ -36,12 +36,27 @@
         </div>
         <p class="mp-modal-sub">{{ active.label }} · 共 {{ active.problems.length }} 道错题</p>
 
+        <div v-if="active.causeStats.length" class="mp-causes">
+          <p class="mp-causes-title">🔍 错因分布</p>
+          <div v-for="c in active.causeStats" :key="c.key" class="mp-cause-row">
+            <span class="mp-cause-name">{{ c.label }}</span>
+            <span class="mp-cause-bar">
+              <i :style="{ width: c.pct + '%' }"></i>
+            </span>
+            <span class="mp-cause-count">{{ c.count }} 次</span>
+          </div>
+          <p class="mp-causes-tip" v-if="active.topCause">
+            最该补的是「{{ active.topCause.label }}」，占了这个知识点错误的 {{ active.topCause.pct }}%。
+          </p>
+        </div>
+
         <p v-if="!active.problems.length" class="mp-modal-empty">这个知识点下还没有错题</p>
 
         <div v-for="p in active.problems" :key="p.id" class="mp-problem">
           <p class="mp-problem-stem">{{ p.stem }}</p>
           <p class="mp-problem-row"><span class="mp-key">我的答案</span>{{ p.studentAnswer || '（未记录）' }}</p>
           <p class="mp-problem-row"><span class="mp-key">正确答案</span>{{ p.answer || '（未记录）' }}</p>
+          <p class="mp-problem-row" v-if="p.causeText"><span class="mp-key">错因</span>{{ p.causeText }}</p>
         </div>
       </div>
     </div>
@@ -52,6 +67,7 @@
 import { ref, onMounted, computed } from 'vue'
 import { db } from '../../lib/db.js'
 import { bandOf } from '../../lib/mastery.js'
+import { causeLabel } from '../../lib/attribute.js'
 
 const points = ref([])
 const active = ref(null)
@@ -84,7 +100,7 @@ function labelOf(mastery) {
   return '已掌握'
 }
 
-// 复习新鲜度：「3 天前复习过」/「还没复习过」
+// 复习新鲜度：[3天前复习过] / [还没复习过]
 function freshText(kp) {
   if (!kp.lastReviewAt) return '还没复习过'
   const days = Math.floor((Date.now() - new Date(kp.lastReviewAt).getTime()) / 86400000)
@@ -92,13 +108,52 @@ function freshText(kp) {
   return days + ' 天前复习过'
 }
 
-// 点击知识点：查出挂在该知识点下的错题
+// 点击知识点：查出挂在该知识点下的错题 + 错因分布
 async function openDetail(kp) {
   const problems = await db.problems.where('knowledgePointId').equals(kp.id).toArray()
+
+  // 取归因表
+  const attributions = await db.attributions.toArray()
+  const attrByProblem = {}
+  for (const a of attributions) attrByProblem[a.problemId] = a
+
+  // 统计错因
+  const causeCount = {}
+  for (const p of problems) {
+    const attr = attrByProblem[p.id]
+    if (!attr || !Array.isArray(attr.causes)) continue
+    for (const c of attr.causes) {
+      const key = c.type || c.key
+      if (!key) continue
+      causeCount[key] = (causeCount[key] || 0) + 1
+    }
+  }
+
+  const totalCause = Object.values(causeCount).reduce((s, n) => s + n, 0)
+  const causeStats = Object.keys(causeCount)
+    .map((key) => ({
+      key,
+      label: causeLabel(key),
+      count: causeCount[key],
+      pct: totalCause ? Math.round((causeCount[key] / totalCause) * 100) : 0
+    }))
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 5)
+
+  // 给每道错题加一句错因文字
+  for (const p of problems) {
+    const attr = attrByProblem[p.id]
+    if (attr && Array.isArray(attr.causes) && attr.causes.length) {
+      p.causeText = attr.causes.map((c) => causeLabel(c.type || c.key)).join('、')
+    }
+  }
+
   active.value = {
     name: kp.name,
     label: labelOf(kp.mastery),
-    problems
+    problems,
+    causeStats,
+    topCause: causeStats[0] || null
   }
 }
 
@@ -122,47 +177,40 @@ function closeDetail() {
 .mp-sub {
   margin: 0 0 20px;
   color: #7a8899;
-  font-size: 15px;
 }
 .mp-empty {
-  color: #8a95a5;
-  margin-top: 20px;
+  color: #7a8899;
+  padding: 40px 0;
+  text-align: center;
 }
 .mp-card {
-  background: linear-gradient(180deg, #fefdfb 0%, #fbfaf7 100%);
-  border: 1px solid #eef1f5;
-  border-left: 4px solid #3b82f6;
-  border-radius: 14px;
-  padding: 18px 20px;
+  background: #fff;
+  border-radius: 16px;
+  padding: 16px 16px 8px;
   margin-bottom: 16px;
-  box-shadow: 0 2px 10px rgba(31, 45, 61, 0.06);
+  box-shadow: 0 4px 16px rgba(31, 45, 61, 0.06);
 }
 .mp-module {
-  margin: 0 0 12px;
-  font-size: 19px;
-  padding-left: 10px;
-  border-left: 3px solid #3b82f6;
+  margin: 0 0 10px;
+  font-size: 18px;
 }
 .mp-point {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 10px 0;
-  border-bottom: 1px solid #f1f4f8;
+  padding: 12px 8px;
+  border-radius: 10px;
   cursor: pointer;
   transition: background 0.15s;
 }
 .mp-point:hover {
-  background: #f7faff;
-}
-.mp-point:last-child {
-  border-bottom: 0;
+  background: #f4f7fb;
 }
 .mp-dot {
-  width: 12px;
-  height: 12px;
+  width: 10px;
+  height: 10px;
   border-radius: 50%;
-  flex-shrink: 0;
+  flex: none;
 }
 .mp-info {
   flex: 1;
@@ -170,16 +218,16 @@ function closeDetail() {
   flex-direction: column;
 }
 .mp-name {
-  font-size: 16px;
+  font-weight: 500;
 }
 .mp-fresh {
-  font-size: 13px;
-  color: #9aa6b5;
-  margin-top: 2px;
+  font-size: 12px;
+  color: #95a5a6;
 }
 .mp-tag {
-  font-size: 14px;
-  font-weight: 500;
+  font-size: 13px;
+  font-weight: 600;
+  flex: none;
 }
 
 /* 弹窗 */
@@ -213,43 +261,88 @@ function closeDetail() {
   font-size: 20px;
 }
 .mp-close {
-  border: 0;
-  background: #f1f4f8;
-  width: 30px;
-  height: 30px;
-  border-radius: 50%;
-  font-size: 18px;
+  border: none;
+  background: transparent;
+  font-size: 22px;
+  line-height: 1;
   cursor: pointer;
-  color: #7a8899;
+  color: #95a5a6;
 }
 .mp-modal-sub {
-  color: #8a95a5;
+  margin: 6px 0 12px;
+  color: #7a8899;
   font-size: 14px;
-  margin: 6px 0 16px;
 }
 .mp-modal-empty {
-  color: #9aa6b5;
+  color: #95a5a6;
+  padding: 20px 0;
+  text-align: center;
 }
 .mp-problem {
-  border: 1px solid #eef1f5;
-  border-radius: 10px;
-  padding: 12px 14px;
-  margin-bottom: 10px;
-  background: #fdfcf9;
+  border-top: 1px solid #eef2f6;
+  padding: 12px 0;
 }
 .mp-problem-stem {
   margin: 0 0 8px;
-  font-size: 15px;
-  line-height: 1.6;
+  font-weight: 500;
 }
 .mp-problem-row {
   margin: 4px 0;
   font-size: 14px;
-  color: #4a5766;
+  color: #5b6b7c;
 }
 .mp-key {
   display: inline-block;
   width: 68px;
-  color: #8a95a5;
+  color: #95a5a6;
+}
+
+/* 错因分布 */
+.mp-causes {
+  margin: 12px 0 4px;
+  padding: 12px 14px;
+  background: #f4f7fb;
+  border-radius: 12px;
+}
+.mp-causes-title {
+  margin: 0 0 8px;
+  font-weight: 600;
+  font-size: 15px;
+}
+.mp-cause-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0;
+  font-size: 14px;
+}
+.mp-cause-name {
+  width: 84px;
+  flex: none;
+  color: #34495e;
+}
+.mp-cause-bar {
+  flex: 1;
+  height: 8px;
+  background: #e2e8f0;
+  border-radius: 4px;
+  overflow: hidden;
+}
+.mp-cause-bar i {
+  display: block;
+  height: 100%;
+  background: #e74c3c;
+  border-radius: 4px;
+}
+.mp-cause-count {
+  width: 40px;
+  flex: none;
+  text-align: right;
+  color: #95a5a6;
+}
+.mp-causes-tip {
+  margin: 10px 0 0;
+  font-size: 13px;
+  color: #e67e22;
 }
 </style>
