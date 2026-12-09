@@ -13,6 +13,9 @@ test('buildProblemRecord：默认值与索引字段对齐 db.js', () => {
   assert.equal(r.type, 'choice')
   assert.equal(r.status, 'pending_confirm')
   assert.equal(r.answer, null)
+  assert.equal(r.studentAnswer, null)
+  assert.equal(r.rawText, null)
+  assert.equal(r.captureMs, null)
   assert.equal(r.image, null)
   assert.equal(r.source, 'manual')
   assert.equal(r.confidence, null)
@@ -51,6 +54,26 @@ test('buildProblemRecord：空题干 / 未知题型 / 未知来源抛 TypeError'
 
 test('PROBLEM_TYPES 覆盖四种题型', () => {
   assert.deepEqual(PROBLEM_TYPES.map((t) => t.key), ['choice', 'fill', 'judge', 'solution'])
+})
+
+test('buildProblemRecord：V7 表4 新字段 studentAnswer/rawText/captureMs 透传与清洗', () => {
+  const r = buildProblemRecord({
+    stem: '题干',
+    studentAnswer: ' x=3 ',
+    rawText: ' 识题原始题干 ',
+    captureMs: 12345.6,
+    now: NOW
+  })
+  assert.equal(r.studentAnswer, 'x=3')
+  assert.equal(r.rawText, '识题原始题干')
+  assert.equal(r.captureMs, 12346)
+  // 非法值清洗为 null
+  const bad = buildProblemRecord({ stem: '题干', studentAnswer: '  ', rawText: 42, captureMs: -5, now: NOW })
+  assert.equal(bad.studentAnswer, null)
+  assert.equal(bad.rawText, null)
+  assert.equal(bad.captureMs, null)
+  const bad2 = buildProblemRecord({ stem: '题干', captureMs: NaN, now: NOW })
+  assert.equal(bad2.captureMs, null)
 })
 
 test('saveProblem：写入注入的 problems 表并返回自增 id', async () => {
