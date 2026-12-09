@@ -1,10 +1,11 @@
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import TodayPage from './pages/today/TodayPage.vue'
 import CapturePage from './pages/capture/CapturePage.vue'
 import ProfilePage from './pages/profile/ProfilePage.vue'
 import WeeklyPage from './pages/weekly/WeeklyPage.vue' 
 import MapPage from './pages/map/MapPage.vue'
+import { pruneExpired } from './lib/guardrail-service'
 
 const tabs = [
   { key: 'today', label: '今日复习', hint: '每天三到八道题，从已录错题里按到期与掌握度挑出来', todo: '今日队列与作答流程' },
@@ -16,6 +17,11 @@ const tabs = [
 
 const active = ref('today')
 const current = computed(() => tabs.find((t) => t.key === active.value))
+
+// 启动时清一次过期的过程记录：缺 30 天、轨迹 90 天，清不动就留到下次，不打断打开应用
+onMounted(() => {
+  pruneExpired().catch(() => {})
+})
 </script>
 
 <template>
