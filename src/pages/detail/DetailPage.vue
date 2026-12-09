@@ -3,6 +3,7 @@ import { onMounted, ref } from 'vue'
 import { db } from '../../lib/db'
 import { CAUSE_TYPES, causeLabel, normalizeCauses, summarize } from '../../lib/attribute'
 import { confirmAttribution } from '../../lib/review-service'
+import { problemTimeline } from '../../lib/guardrail-service'
 
 const props = defineProps({
   problemId: { type: Number, required: true },
@@ -32,12 +33,27 @@ const kpCustom = ref('')
 const isAiSuggested = (type) => suggested.value.some((c) => c.type === type)
 const normalizeName = (s) => String(s ?? '').replace(/\s+/g, '').toLowerCase()
 
+// 这道题的过程记录：答错、看答案、升退档、确认错因，按时间倒序
+const timeline = ref([])
+
+async function loadTimeline() {
+  const { items } = await problemTimeline(props.problemId, { limit: 6 })
+  timeline.value = items
+}
+
+function dayLabel(iso) {
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return ''
+  return `${d.getMonth() + 1}月${d.getDate()}日`
+}
+
 onMounted(async () => {
   problem.value = await db.problems.get(props.problemId)
   if (!problem.value) {
     missing.value = true
     return
   }
+  await loadTimeline()
 
   const attr = await db.attributions.where('problemId').equals(props.problemId).first()
   const normalized = normalizeCauses(attr?.causes)
@@ -125,6 +141,7 @@ async function confirm() {
       knowledgePointName: kp.name,
       module: problem.value?.module ?? null
     })
+    await loadTimeline()
     emit('confirmed')
   } catch (e) {
     error.value = e?.message || '确认失败，请重试'
@@ -203,6 +220,24 @@ async function confirm() {
             {{ saving ? '保存中…' : '确认，明天复习' }}
           </button>
         </div>
+      </template>
+
+      <template v-if="timeline.length">
+        <p class="label">过程记录</p>
+        <ul class="timeline">
+          <li v-for="t in timeline" :key="t.id">
+            <i :class="t.recordKind"></i>
+            <div>
+              <p class="tl-top">
+                <strong>{{ t.label }}</strong>
+                <em>{{ dayLabel(t.createdAt) }}</em>
+              </p>
+              <p v-if="t.summary || t.note" class="tl-body">{{ t.summary || t.note }}</p>
+              <p v-else-if="t.resolvedAt" class="tl-body">已消解</p>
+            </div>
+          </li>
+        </ul>
+        <p class="hint">这里只记过程，不参与掌握度和排期的计算。</p>
       </template>
     </section>
   </div>
@@ -347,6 +382,56 @@ async function confirm() {
   border: 1px solid transparent;
   font-size: 14px;
   font-family: inherit;
+}
+.timeline {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.timeline li {
+  display: flex;
+  gap: 10px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+.timeline li:last-child {
+  border-bottom: none;
+}
+.timeline i {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  margin-top: 6px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+.timeline i.gap {
+  background: #ff8a5c;
+}
+.timeline i.snapshot {
+  background: var(--accent);
+}
+.tl-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0;
+  font-size: 13px;
+}
+.tl-top strong {
+  font-weight: 600;
+}
+.tl-top em {
+  color: var(--muted);
+  font-size: 11px;
+  font-style: normal;
+}
+.tl-body {
+  margin: 3px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
 }
 .ghost {
   background: transparent;

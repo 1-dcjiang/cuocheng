@@ -4,7 +4,7 @@ import Dexie from 'dexie'
  * 六张表，全部存在设备本地。字段与技术文档表 4 保持一致。
  * 注意：API Key 不进这张库，见 ai.js。
  */
-export const SCHEMA_VERSION = 1
+export const SCHEMA_VERSION = 2
 
 export const db = new Dexie('cuocheng')
 
@@ -21,6 +21,17 @@ db.version(1).stores({
   attempts: '++id, reviewId, createdAt',
   // 版本号、服务商端点与配置、掌握度权重
   meta: '&key'
+})
+
+/**
+ * v2：加一张过程护栏表 traces。
+ * 三类记录（trace / gap / snapshot）共用一张表，用 recordKind 区分——
+ * 它们查询方式一致（按锚点、按类型、按时间），拆三张只会让事务列表变长。
+ *
+ * 老库升级不迁移数据：v1 没有过程记录，新建空表即可，原有六张表原样保留。
+ */
+db.version(2).stores({
+  traces: '++id, anchorKey, recordKind, stage, createdAt, expiresAt'
 })
 
 // TODO: 导出时写 schemaVersion，导入时按版本逐级迁移，老档案不能因为升级打不开
