@@ -22,20 +22,24 @@ export const PROBLEM_TYPES = [
  * 写成 'new' 会让今日复习的待确认入口（只扫 pending_confirm）看不到这道题，
  * 录完永远进不了复习队列。
  *
- * @param {{stem:string, answer?:string|null, module?:string|null, type?:string,
+ * @param {{stem:string, answer?:string|null, studentAnswer?:string|null, rawText?:string|null,
+ *          module?:string|null, type?:string,
  *          imageBlob?:Blob|null, source?:'ai'|'manual', confidence?:number|null,
- *          kpCandidates?:string[]|null, now?:number}} input
+ *          kpCandidates?:string[]|null, captureMs?:number|null, now?:number}} input
  */
 export function buildProblemRecord(input) {
   const {
     stem,
     answer = null,
+    studentAnswer = null,
+    rawText = null,
     module = null,
     type = 'choice',
     imageBlob = null,
     source = 'manual',
     confidence = null,
     kpCandidates = null,
+    captureMs = null,
     now = Date.now()
   } = input || {}
   if (typeof stem !== 'string' || !stem.trim()) {
@@ -48,6 +52,12 @@ export function buildProblemRecord(input) {
     throw new TypeError(`未知来源: ${source}`)
   }
   const answerText = typeof answer === 'string' && answer.trim() ? answer.trim() : null
+  // studentAnswer：学生原答案（详情页"我的答案"、归因 AI 输入都要它，V7 表 4）
+  const studentAnswerText = typeof studentAnswer === 'string' && studentAnswer.trim() ? studentAnswer.trim() : null
+  // rawText：识题返回的原始题干（人工编辑前），供追溯；手动录入为 null
+  const rawTextVal = typeof rawText === 'string' && rawText.trim() ? rawText.trim() : null
+  // captureMs：从拿到图片到入库的耗时（毫秒），试点指标"单题录入耗时"的来源
+  const captureMsVal = typeof captureMs === 'number' && Number.isFinite(captureMs) && captureMs >= 0 ? Math.round(captureMs) : null
   return {
     createdAt: now,
     module: module ?? null,
@@ -56,10 +66,13 @@ export function buildProblemRecord(input) {
     status: 'pending_confirm',
     stem: stem.trim(),
     answer: answerText,
+    studentAnswer: studentAnswerText,
+    rawText: rawTextVal,
     image: imageBlob ?? null,
     source,
     confidence: confidence ?? null,
-    kpCandidates: kpCandidates ?? null
+    kpCandidates: kpCandidates ?? null,
+    captureMs: captureMsVal
   }
 }
 
