@@ -67,8 +67,11 @@ cuocheng/
     │   ├── attribute.js   # 五类错因与归一化
     │   ├── guardrails.js  # 过程护栏：轨迹 / 缺口 / 阶段快照的纯函数
     │   ├── guardrail-service.js  # 过程护栏读写（事务、TTL、去重）
+    │   ├── struggle.js    # 卡点识别：同一处磨了几轮、错几次
+    │   ├── struggle-service.js   # 卡点的数据装配（四张表拼证据）
+    │   ├── ai-context.js  # 给 AI 读的上下文包与 window.cuocheng 桥
     │   ├── review-service.js  # 今日队列、作答提交、错因确认、今日进度
-    │   └── ai.js          # BYOK 客户端（识题 / 归因 / 周报）
+    │   └── ai.js          # BYOK 客户端（识题 / 归因 / 卡点解释 / 周报）
     └── pages/
         ├── today/         # 今日复习与示例数据
         └── detail/        # 错题详情 / 错因确认抽屉
@@ -98,6 +101,26 @@ cuocheng/
 写入点只有两个：`submitAnswer()` 作答后（轨迹 + 必要缺口 + 跨档快照）、`confirmAttribution()` 确认错因后（轨迹 + 消解缺口）。启动时 `App.vue` 跑一次过期清理，单条坏记录跳过，不阻断打开。
 
 > 这一层是从 N.E.K.O 记忆护栏插件（process_trace / remember_gap / stage_snapshot）搬过来的思路，不是代码：那边是 Python 插件、有记忆内核可挂；错程是纯前端本地库、没有内核，所以改成内建表 + 纯函数 + 服务层，作用域也从"多会话隔离"退化成单机库。
+
+## 卡点识别：哪个地方要磨好几次才懂
+
+掌握度只回答"现在几分"，回答不了"这处磨了几轮才走到这一步"。`struggle.js` 从作答明细、排期档位和过程记录里把"反复"算出来：
+
+| 信号 | 来源 | 判定门槛 |
+| --- | --- | --- |
+| 答错次数 | `attempts.correct === false` | ≥ 2 次 |
+| 看答案次数 | `attempts.revealed === true` | ≥ 1 次 |
+| 排期退档 | `traces.step === 'demoted'` | ≥ 1 次 |
+| 复习轮数 | 该知识点下作答条数 | ≥ 4 轮 |
+| 最长连续答错 | 作答序列 | ≥ 2 次 |
+
+命中任一条即标 `needsRounds`，并给出人话证据（"同一处答错 3 次，排期退档 1 次"）。三处消费这份结论：
+
+- **详情页**：显示"这处磨了 N 轮"+ 证据，一个按钮让 AI 解释卡在哪一步（`explainStruggle`，只输出 `{observation, stuckAt, drill, retell}` 四字段，模型不参与打分）
+- **周报**：`buildWeeklyReport` 多返回 `struggles`，评述里单独点出最费劲的一两个点，并写明"先讲透，不要加新题"
+- **AI 上下文包**：`ai-context.js` 把学生状态整理成 `cuocheng/ai-context@1` 结构，页面内挂到 `window.cuocheng`（`context()` / `struggles()` / `exportJson()`，只读）
+
+给 AI 的包里放的是证据与边界，不是结论：掌握度、排期仍由本地确定性公式算；`policy` 明确写了"AI 不参与打分""反复 ≥4 轮先讲透再出新题""有未消解缺口先让学生自己说清"。题干原话默认不带，需要时由调用方按 `problemId` 自行取。
 
 ## 本地跑起来
 

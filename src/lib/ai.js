@@ -81,6 +81,14 @@ export const PROMPTS = {
   attribute:
     '你是错因分析器。只输出 JSON：{causes:[{type, reason, knowledgePoint}]}，causes 最多两项。' +
     '无法判断时返回空数组，禁止编造理由。',
+  struggle:
+    '你是初中数学复习教练，正在看一个学生同一处的复习记录。只输出 JSON：' +
+    '{observation, stuckAt, drill, retell}。' +
+    'observation：用一句话说清他在这处反复了几轮、卡在哪种表现（答错 / 看答案 / 退档 / 放太久忘了），只陈述记录里有的，不要推测。' +
+    'stuckAt：指出最可能卡住的环节，只能是"概念""符号与运算""步骤顺序""审题""调用条件"之一。' +
+    'drill：给一道三分钟内能做完的具体小练，写清题面和检查点。' +
+    'retell：让他合上书用自己的话复述的一句提问，要具体到这一步，不要"再复习一遍"这类空话。' +
+    '不许承诺提分，不许编造记录里没有的数据，禁止输出 JSON 以外的任何文字。',
   weekly:
     '根据本周复习统计写一段三百字以内的评述与下周重点，不夸大效果，不给出提分承诺。'
 }
@@ -317,4 +325,49 @@ export async function identify(image, opts = {}) {
     ...opts
   })
   return normalizeIdentify(raw)
+}
+
+/**
+ * 让 AI 指出"这处为什么磨了好几轮"。
+ *
+ * 输入只放记录里已有的证据（轮数、错几次、看答案几次、退档几次），
+ * 模型只做解释与出小练，不重新判定掌握度——掌握度由本地公式算，模型不参与。
+ *
+ * @param {{pointName?:string, evidence?:string, context?:string, recentWrong?:string[]}} payload
+ * @param {{fetchImpl?:Function, timeoutMs?:number, retryDelayMs?:number, model?:string}} [opts]
+ * @returns {Promise<{observation:string|null, stuckAt:string|null, drill:string|null, retell:string|null}>}
+ */
+export async function explainStruggle(payload = {}, opts = {}) {
+  const { pointName = '', evidence = '', context = '', recentWrong = [] } = payload
+  const user = [
+    `知识点：${pointName || '未命名'}`,
+    context ? `数据：${context}` : '',
+    evidence ? `反复的证据：${evidence}` : '',
+    recentWrong.length ? `最近答错的题：${recentWrong.slice(0, 3).join(' / ')}` : ''
+  ]
+    .filter(Boolean)
+    .join('\n')
+  const raw = await requestJSON({
+    ...opts,
+    // 系统指令 + 这名学生的记录合成一条 prompt 发出去；
+    // 不把学生数据写进 PROMPTS 常量，免得被别处复用
+    prompt: `${PROMPTS.struggle}\n\n【这名学生的记录】\n${user}`,
+    validate: (o) => !!o && typeof o === 'object' && typeof o.observation === 'string' && !!o.observation.trim()
+  })
+  return normalizeStruggle(raw)
+}
+
+const STUCK_AT = ['概念', '符号与运算', '步骤顺序', '审题', '调用条件']
+
+/** 归一化：四个字段恒在，缺就给 null，不替模型补话 */
+export function normalizeStruggle(raw) {
+  const o = raw && typeof raw === 'object' ? raw : {}
+  const str = (v, max = 300) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : null)
+  const stuck = typeof o.stuckAt === 'string' ? o.stuckAt.trim() : ''
+  return {
+    observation: str(o.observation, 200),
+    stuckAt: STUCK_AT.find((s) => stuck.includes(s)) || null,
+    drill: str(o.drill, 300),
+    retell: str(o.retell, 160)
+  }
 }
