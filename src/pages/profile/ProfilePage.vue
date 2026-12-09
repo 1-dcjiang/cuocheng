@@ -92,10 +92,17 @@ async function onImport(event) {
 }
 
 async function onClear() {
-  if (!confirm('确定要清空全部数据吗？此操作不可恢复。')) return
+  if (!confirm('确定要清空全部数据吗？将同时清除本机保存的 API Key 与端点配置。此操作不可恢复。')) return
   try {
     await clearAll()
-    message.value = '已清空'
+    // V7 计划 4.4：清空数据时一并清除 Key 与端点配置（Key 只在 localStorage，不在库里）
+    setApiKey('')
+    setEndpoint('')
+    setModel('')
+    apiKey.value = ''
+    endpoint.value = getEndpoint()
+    model.value = getModel()
+    message.value = '已清空（含 API Key 与端点配置）'
   } catch (e) {
     message.value = '清空失败：' + e.message
   }

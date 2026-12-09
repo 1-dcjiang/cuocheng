@@ -49,6 +49,12 @@ const formType = ref('choice')
 const formSource = ref('manual')
 const formConfidence = ref(null)
 const formKp = ref(null)
+// 学生原答案（V7 表 4：详情页"我的答案"与归因 AI 输入需要）
+const formStudentAnswer = ref('')
+// 识题返回的原始题干（人工编辑前），入库为 rawText 供追溯
+const formRawText = ref(null)
+// 录入计时：拿到图片/开始手动录入的时刻，入库时算 captureMs（试点指标"单题录入耗时"）
+let captureStartTs = null
 
 // 相机
 const videoEl = ref(null)
@@ -104,6 +110,7 @@ async function handleFile(file) {
     cropRect.value = null
     identifyError.value = null
     stage.value = 'preview'
+    captureStartTs = Date.now()
     if (mode.value === 'manual') mode.value = 'album'
     stopCamera()
   } catch {
@@ -229,6 +236,8 @@ function fillForm(r, source) {
   formConfidence.value = r.confidence
   formKp.value = r.kpCandidates
   formSource.value = source
+  formStudentAnswer.value = ''
+  formRawText.value = r.stem || null
 }
 
 function openManual() {
@@ -239,6 +248,9 @@ function openManual() {
   formConfidence.value = null
   formKp.value = null
   formSource.value = 'manual'
+  formStudentAnswer.value = ''
+  formRawText.value = null
+  if (!captureStartTs) captureStartTs = Date.now()
   stage.value = 'confirm'
 }
 
@@ -282,6 +294,8 @@ async function doSave() {
     const record = await saveProblem({
       stem: formStem.value,
       answer: formAnswer.value,
+      studentAnswer: formStudentAnswer.value,
+      rawText: formRawText.value,
       module: formModule.value || null,
       type: formType.value,
       imageBlob: preview.value?.blob || null,
@@ -289,7 +303,8 @@ async function doSave() {
       confidence: formConfidence.value,
       // Vue 的 ref 会把数组包成响应式 Proxy，IndexedDB 无法结构化克隆 Proxy，
       // 必须摊平成普通数组再入库，否则 DataCloneError: [object Array] could not be cloned
-      kpCandidates: Array.isArray(formKp.value) ? [...formKp.value] : null
+      kpCandidates: Array.isArray(formKp.value) ? [...formKp.value] : null,
+      captureMs: captureStartTs ? Date.now() - captureStartTs : null
     })
     emit('saved', record)
     notify('已入库，可在复习流程中继续归因', 'ok')
@@ -315,6 +330,9 @@ function resetAll() {
   formConfidence.value = null
   formKp.value = null
   formSource.value = 'manual'
+  formStudentAnswer.value = ''
+  formRawText.value = null
+  captureStartTs = null
 }
 
 // ---- Key 配置 ----
@@ -382,7 +400,7 @@ onBeforeUnmount(() => {
         @drop.prevent="onDrop"
       >
         <p class="drop-title">选择、拖入或粘贴题目图片</p>
-        <p class="drop-hint">截图后按 Ctrl+V 直接粘贴；支持拖拽。上传后自动压到长边 1280。</p>
+        <p class="drop-hint">截图后按 Ctrl+V 直接粘贴；支持拖拽。上传后自动压到长边 1280。拍照请框选题目区域，裁掉姓名学号栏。</p>
         <button class="primary" @click="fileInput?.click()">选择图片</button>
         <input ref="fileInput" type="file" accept="image/*" hidden @change="onFileInput" />
       </div>
@@ -402,7 +420,7 @@ onBeforeUnmount(() => {
         <div v-if="cropRect" class="crop-rect" :style="cropStyle"></div>
       </div>
       <p class="meta">
-        {{ preview.width }}×{{ preview.height }} · 长边≤1280 · JPEG 0.8 · 在图上拖动可框选裁剪
+        {{ preview.width }}×{{ preview.height }} · 长边≤1280 · JPEG 0.8 · 拖动框选题目区域，裁掉姓名学号栏
       </p>
       <div class="row">
         <button v-if="cropRect" class="primary" @click="applyCrop">应用裁剪</button>
@@ -439,6 +457,10 @@ onBeforeUnmount(() => {
       <label class="field">
         <span>答案（可留空）</span>
         <input v-model="formAnswer" type="text" placeholder="图中没有答案就留空" />
+      </label>
+      <label class="field">
+        <span>我的答案（选填）</span>
+        <input v-model="formStudentAnswer" type="text" placeholder="当时做错的答案，归因分析要用" />
       </label>
       <div class="field-row">
         <label class="field">
