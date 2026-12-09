@@ -14,7 +14,7 @@
  * 不发出任何网络请求；Key/端点存取走内存，不污染真实 localStorage。
  */
 
-import { parseJSON as realParseJSON, normalizeIdentify as realNormalize } from './ai.js'
+import { parseJSON as realParseJSON, normalizeIdentify as realNormalize, normalizeStruggle as realNormalizeStruggle, PROMPTS as REAL_PROMPTS } from './ai.js'
 
 export const DEFAULT_PROVIDER = {
   name: '智谱',
@@ -48,6 +48,8 @@ export const PROMPTS = {
   attribute:
     '你是错因分析器。只输出 JSON：{causes:[{type, reason, knowledgePoint}]}，causes 最多两项。' +
     '无法判断时返回空数组，禁止编造理由。',
+  // 卡点解释的提示词与真实现共用一份，避免 mock 承诺的结构与线上不一致
+  struggle: REAL_PROMPTS.struggle,
   weekly:
     '根据本周复习统计写一段三百字以内的评述与下周重点，不夸大效果，不给出提分承诺。'
 }
@@ -114,6 +116,13 @@ const MOCK_ATTRIBUTE = {
   ]
 }
 
+const MOCK_STRUGGLE = {
+  observation: '这个知识点你复习了 5 轮，其中答错 3 次、看答案 2 次，两次都是同一处卡住。',
+  stuckAt: '符号与运算',
+  drill: '解方程 -2(x - 3) = 8，做完先只检查"去括号后每一项的符号"这一件事。',
+  retell: '合上书说一下：括号前是负号时，去掉括号后每一项为什么要变号？'
+}
+
 const MOCK_WEEKLY = {
   comment: '本周完成 12 次复习，正确率 67%。一元一次方程模块进步明显，整式乘法仍不稳定。',
   nextFocus: '下周优先巩固平方差公式与完全平方公式的辨析，每日队列保持 6 题上限。'
@@ -144,6 +153,10 @@ export async function requestJSON({ prompt, image } = {}) {
     return scenario === 'blurry' ? { ...MOCK_IDENTIFY_BLURRY } : { ...MOCK_IDENTIFY_OK }
   }
   if (prompt === PROMPTS.attribute) return JSON.parse(JSON.stringify(MOCK_ATTRIBUTE))
+  // 卡点解释的 prompt 带着这名学生的记录，用前缀匹配
+  if (typeof prompt === 'string' && prompt.startsWith(PROMPTS.struggle)) {
+    return JSON.parse(JSON.stringify(MOCK_STRUGGLE))
+  }
   if (prompt === PROMPTS.weekly) return JSON.parse(JSON.stringify(MOCK_WEEKLY))
   // 其他 prompt：回显结构，便于 B/C 自定义流程联调
   return { mock: true, prompt: String(prompt ?? ''), hasImage: !!image }
@@ -159,4 +172,12 @@ export async function identify(image, opts = {}) {
   }
   const raw = await requestJSON({ prompt: PROMPTS.identify, image, ...opts })
   return normalizeIdentify(raw)
+}
+
+/** 卡点解释的 mock：与真 explainStruggle 同签名，返回固定四字段 */
+export const normalizeStruggle = realNormalizeStruggle
+
+export async function explainStruggle(payload = {}, opts = {}) {
+  const raw = await requestJSON({ prompt: PROMPTS.struggle, ...opts })
+  return normalizeStruggle(raw)
 }

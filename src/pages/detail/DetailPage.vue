@@ -4,6 +4,10 @@ import { db } from '../../lib/db'
 import { CAUSE_TYPES, causeLabel, normalizeCauses, summarize } from '../../lib/attribute'
 import { confirmAttribution } from '../../lib/review-service'
 import { problemTimeline } from '../../lib/guardrail-service'
+import { struggleForProblem } from '../../lib/struggle-service'
+import { struggleContext } from '../../lib/struggle'
+import { explainStruggle } from '../../lib/ai'
+import { ERR } from '../../lib/ai'
 
 const props = defineProps({
   problemId: { type: Number, required: true },
@@ -35,10 +39,41 @@ const normalizeName = (s) => String(s ?? '').replace(/\s+/g, '').toLowerCase()
 
 // 这道题的过程记录：答错、看答案、升退档、确认错因，按时间倒序
 const timeline = ref([])
+// 这道题所属知识点的反复情况：磨了几轮、错几次
+const struggle = ref(null)
+const aiBusy = ref(false)
+const aiError = ref('')
+const aiResult = ref(null)
 
 async function loadTimeline() {
   const { items } = await problemTimeline(props.problemId, { limit: 6 })
   timeline.value = items
+}
+
+async function loadStruggle() {
+  struggle.value = await struggleForProblem(props.problemId)
+}
+
+/** 让 AI 指出卡在哪一步。只把记录里的证据发出去，不重新判掌握度 */
+async function askAi() {
+  if (!struggle.value) return
+  aiBusy.value = true
+  aiError.value = ''
+  try {
+    aiResult.value = await explainStruggle({
+      pointName: struggle.value.name,
+      evidence: struggle.value.evidence.join('，'),
+      context: struggleContext(struggle.value),
+      recentWrong: [problem.value?.stem || '']
+    })
+  } catch (e) {
+    aiError.value =
+      e?.code === ERR.INVALID_KEY
+        ? '还没填 API Key，在「档案」里填好再用 AI 解释'
+        : e?.message || 'AI 暂时没返回，稍后再试'
+  } finally {
+    aiBusy.value = false
+  }
 }
 
 function dayLabel(iso) {
@@ -54,6 +89,7 @@ onMounted(async () => {
     return
   }
   await loadTimeline()
+  await loadStruggle()
 
   const attr = await db.attributions.where('problemId').equals(props.problemId).first()
   const normalized = normalizeCauses(attr?.causes)
@@ -222,6 +258,24 @@ async function confirm() {
         </div>
       </template>
 
+      <template v-if="struggle && struggle.rounds">
+        <p class="label">这处磨了几轮</p>
+        <div class="struggle" :class="{ hard: struggle.needsRounds }">
+          <p class="st-head">{{ struggle.headline }}</p>
+          <p v-if="struggle.evidence.length" class="st-body">{{ struggle.evidence.join(' · ') }}</p>
+          <button class="st-btn" :disabled="aiBusy" @click="askAi">
+            {{ aiBusy ? 'AI 正在看记录…' : aiResult ? '再问一次 AI' : '让 AI 说说卡在哪' }}
+          </button>
+          <p v-if="aiError" class="error">{{ aiError }}</p>
+          <div v-if="aiResult" class="ai-box">
+            <p v-if="aiResult.observation" class="ai-line"><span>记录</span>{{ aiResult.observation }}</p>
+            <p v-if="aiResult.stuckAt" class="ai-line"><span>卡点</span>{{ aiResult.stuckAt }}</p>
+            <p v-if="aiResult.drill" class="ai-line"><span>小练</span>{{ aiResult.drill }}</p>
+            <p v-if="aiResult.retell" class="ai-line"><span>复述</span>{{ aiResult.retell }}</p>
+          </div>
+        </div>
+      </template>
+
       <template v-if="timeline.length">
         <p class="label">过程记录</p>
         <ul class="timeline">
@@ -387,6 +441,60 @@ async function confirm() {
   list-style: none;
   margin: 0;
   padding: 0;
+}
+.struggle {
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.03);
+}
+.struggle.hard {
+  border-color: rgba(255, 138, 92, 0.45);
+}
+.st-head {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.st-body {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.st-btn {
+  margin-top: 10px;
+  width: 100%;
+  padding: 10px 0;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  font-family: inherit;
+}
+.st-btn:disabled {
+  opacity: 0.6;
+}
+.ai-box {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: rgba(74, 158, 255, 0.08);
+}
+.ai-line {
+  display: flex;
+  gap: 8px;
+  margin: 0 0 6px;
+  font-size: 12px;
+  line-height: 1.7;
+}
+.ai-line:last-child {
+  margin-bottom: 0;
+}
+.ai-line span {
+  flex: none;
+  color: var(--accent);
 }
 .timeline li {
   display: flex;

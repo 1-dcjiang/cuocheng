@@ -6,6 +6,7 @@ import ProfilePage from './pages/profile/ProfilePage.vue'
 import WeeklyPage from './pages/weekly/WeeklyPage.vue' 
 import MapPage from './pages/map/MapPage.vue'
 import { pruneExpired } from './lib/guardrail-service'
+import { installAiBridge } from './lib/ai-context'
 
 const tabs = [
   { key: 'today', label: '今日复习', hint: '每天三到八道题，从已录错题里按到期与掌握度挑出来', todo: '今日队列与作答流程' },
@@ -19,8 +20,14 @@ const active = ref('today')
 const current = computed(() => tabs.find((t) => t.key === active.value))
 
 // 启动时清一次过期的过程记录：缺 30 天、轨迹 90 天，清不动就留到下次，不打断打开应用
+// 同时挂 window.cuocheng 桥：这是给 AI 用的前端，AI 必须能直接读到学生状态，而不是去抠界面
 onMounted(() => {
   pruneExpired().catch(() => {})
+  try {
+    installAiBridge()
+  } catch {
+    // 桥挂不上不影响人用界面
+  }
 })
 </script>
 
