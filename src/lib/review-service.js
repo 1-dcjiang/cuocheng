@@ -1,6 +1,7 @@
 import { db } from './db.js'
 import { addDays, buildDailyQueue, DEFAULT_DAILY_LIMIT, endOfDay, REVEAL_STAGE_INDEX, startOfDay, STAGES, STALE_AFTER_DAYS, nextDueDate } from './schedule.js'
-import { calcMastery, masteryNow, recentAccuracy } from './mastery.js'
+import { bandOf, calcMastery, masteryNow, recentAccuracy } from './mastery.js'
+import { anchorKeyOf, buildGap, buildSnapshot, buildTrace, dedupeKeyOf, stageLabel, stepLabel, traceFromAnswer } from './guardrails.js'
 
 const toISO = (d) => new Date(d).toISOString()
 
@@ -78,7 +79,7 @@ export async function loadTodayQueue({ limit = DEFAULT_DAILY_LIMIT, today = new 
  */
 export async function submitAnswer({ reviewId, correct, duration = 0, revealed = false }) {
   // 多步写入必须原子：中途失败会留下"作答已记、排期没结"的脏数据
-  return db.transaction('rw', db.reviews, db.attempts, db.problems, db.knowledgePoints, async () => {
+  return db.transaction('rw', db.reviews, db.attempts, db.problems, db.knowledgePoints, db.traces, async () => {
     const review = await db.reviews.get(reviewId)
     if (!review) throw new Error('排期记录不存在')
     // 防止第二个标签页或旧页面重复提交同一条排期
@@ -134,6 +135,37 @@ export async function submitAnswer({ reviewId, correct, duration = 0, revealed =
       await db.problems.update(problem.id, { status: 'mastered' })
     }
 
+    // 过程护栏：结果已经记在 attempts 里，这里只补"怎么走到这一步"的过程与缺口，
+    // 不重复算分、不改排期。写在同一事务里，避免答完题却丢了过程记录
+    const prevStageIndex = review.stage ?? 0
+    const { steps, gaps } = traceFromAnswer({
+      correct: isCorrect,
+      revealed: !!revealed,
+      stale,
+      mastered,
+      prevStageIndex,
+      stageIndex
+    })
+    const anchor = {
+      anchorKind: 'problem',
+      anchorId: review.problemId,
+      reviewId,
+      knowledgePointId: problem?.knowledgePointId ?? null,
+      now
+    }
+    for (const step of steps) {
+      await db.traces.add(
+        buildTrace({
+          ...anchor,
+          step,
+          summary: step === 'revealed' ? '看过答案再作答，做对也不算过关' : stepLabel(step)
+        })
+      )
+    }
+    for (const gap of gaps) {
+      await db.traces.add(buildGap({ ...anchor, ...gap }))
+    }
+
     let mastery = null
     if (problem?.knowledgePointId) {
       const kp = await db.knowledgePoints.get(problem.knowledgePointId)
@@ -150,12 +182,35 @@ export async function submitAnswer({ reviewId, correct, duration = 0, revealed =
           completionRate: parts.completion,
           daysSinceReview: 0
         })
+        // 写之前先按"此刻"取一次旧档位：库里的 mastery 是不含衰减的旧值，
+        // 直接拿它分档会在跨档边界上判错
+        const prevBand = bandOf(masteryNow(kp, now))
+        const nextBand = bandOf(mastery)
         await db.knowledgePoints.update(kp.id, {
           mastery,
           masteryParts: parts,
           masteryAt: toISO(now),
           lastReviewAt: toISO(now)
         })
+        // 只有真的跨档才留阶段快照，同一档反复写只会把时间线刷成一堆重复
+        if (prevBand !== nextBand) {
+          const snapshot = buildSnapshot({
+            anchorKind: 'kp',
+            anchorId: kp.id,
+            knowledgePointId: kp.id,
+            stage: nextBand,
+            summary: `${stageLabel(prevBand)} → ${stageLabel(nextBand)}`,
+            metrics: { mastery },
+            now
+          })
+          const snapshotId = await db.traces.add(snapshot)
+          const stale_snapshots = await db.traces
+            .where('anchorKey')
+            .equals(snapshot.anchorKey)
+            .filter((r) => dedupeKeyOf(r) === dedupeKeyOf(snapshot) && r.id !== snapshotId)
+            .toArray()
+          for (const r of stale_snapshots) await db.traces.delete(r.id).catch(() => {})
+        }
       }
     }
 
@@ -210,7 +265,7 @@ export async function confirmAttribution({
   module = null
 }) {
   // 归因、题目状态、首条排期三者要么一起写成，要么都不写
-  return db.transaction('rw', db.attributions, db.problems, db.reviews, db.knowledgePoints, async () => {
+  return db.transaction('rw', db.attributions, db.problems, db.reviews, db.knowledgePoints, db.traces, async () => {
     const now = new Date()
     const problem = await db.problems.get(problemId)
     if (!problem) throw new Error('题目不存在或已被删除')
@@ -260,6 +315,25 @@ export async function confirmAttribution({
         createdAt: toISO(now)
       })
     }
+
+    // 确认错因本身就是一次学习动作：记一条轨迹，并把"错因没确认"的缺口收掉。
+    // 缺口留着只会让"今天该补什么"越堆越多，学生说清了就该消解
+    await db.traces.add(
+      buildTrace({
+        anchorKind: 'problem',
+        anchorId: problemId,
+        knowledgePointId: kpId,
+        step: 'attributed',
+        summary: `确认错因：${plainCauses.map((c) => c.label).filter(Boolean).join(' + ') || '未标注'}`,
+        now
+      })
+    )
+    const openGaps = await db.traces
+      .where('anchorKey')
+      .equals(anchorKeyOf('problem', problemId))
+      .filter((r) => r.recordKind === 'gap' && !r.resolvedAt && r.gapKind === 'unattributed')
+      .toArray()
+    for (const g of openGaps) await db.traces.update(g.id, { resolvedAt: toISO(now) })
 
     return { firstDueDate: firstDue, knowledgePointId: kpId, knowledgePointName: kp?.name ?? '' }
   })
