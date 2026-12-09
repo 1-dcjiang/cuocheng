@@ -1,5 +1,6 @@
 import { db } from './db.js'
 import { causeLabel } from './attribute.js'
+import { topStruggles } from './struggle-service.js'
 
 function startOfWeek(date) {
   const d = new Date(date)
@@ -71,6 +72,10 @@ export async function buildWeeklyReport(now = new Date()) {
     weekAttempts.map((a) => new Date(a.createdAt).toDateString())
   ).size
 
+  // -------- 最费劲的几个点（反复磨了很久的）--------
+  const struggles = await topStruggles({ limit: 3, now })
+  const hardPoints = struggles.filter((s) => s.needsRounds)
+
   // -------- 本地模板评述（AI 教练诊断）--------
   const nextFocus = weakPoints.length
     ? weakPoints.slice(0, 3).map((p) => p.name).join('、')
@@ -102,6 +107,15 @@ export async function buildWeeklyReport(now = new Date()) {
       parts.push(`建议下周重点巩固：${nextFocus}。`)
     }
 
+    // 反复磨了很久的点单独说一句：这类点靠刷题量解决不了，要换讲法
+    if (hardPoints.length) {
+      const hard = hardPoints
+        .slice(0, 2)
+        .map((s) => `「${s.name}」磨了 ${s.rounds} 轮${s.wrong ? `、答错 ${s.wrong} 次` : ''}`)
+        .join('，')
+      parts.push(`最费劲的是${hard}——这几个点先讲透，不要加新题。`)
+    }
+
     comment = parts.join('')
   }
 
@@ -116,6 +130,7 @@ export async function buildWeeklyReport(now = new Date()) {
     activeDays,
     causeStats,
     weakPoints,
+    struggles,
     comment
   }
 }
