@@ -16,6 +16,9 @@
 
 import { parseJSON as realParseJSON, normalizeIdentify as realNormalize, normalizeStruggle as realNormalizeStruggle, PROMPTS as REAL_PROMPTS } from './ai.js'
 
+// 端点校验是纯函数（只看字符串，不发请求），mock 里没必要再写一份，直接转出去即可
+export { validateEndpoint } from './ai.js'
+
 export const DEFAULT_PROVIDER = {
   name: '智谱',
   endpoint: 'https://open.bigmodel.cn/api/paas/v4/chat/completions',
@@ -112,7 +115,9 @@ const MOCK_IDENTIFY_BLURRY = {
 const MOCK_ATTRIBUTE = {
   causes: [
     { type: 'concept', reason: '去括号时漏乘常数项', knowledgePoint: '去括号解一元一次方程' },
-    { type: 'careless', reason: '移项未变号', knowledgePoint: '移项与合并同类项' }
+    // 必须用 CAUSE_TYPES 里真实存在的键：'careless' 不在白名单，会被 normalizeCauses 丢掉，
+    // mock 就变成了"两个候选只回来一个"，演练不了真实链路
+    { type: 'calc', reason: '移项未变号', knowledgePoint: '移项与合并同类项' }
   ]
 }
 

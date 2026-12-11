@@ -138,8 +138,15 @@ export async function resolveGaps({ anchorKind = 'problem', anchorId, gapKind = 
  * 一次最多删 limit 条，避免启动时长时间卡在学生面前。
  */
 export async function pruneExpired({ now = new Date(), limit = 500 } = {}) {
-  const rows = await db.traces.toArray()
-  const dead = rows.filter((r) => isExpired(r, now)).slice(0, Math.max(1, Number(limit) || 500))
+  // 走 expiresAt 索引，只取该清的那几条；整表 toArray 在记录多时会把启动拖慢。
+  // 索引里没有 null（阶段快照不过期，本来就不该被扫到），再按 isExpired 兜一次坏数据
+  const size = Math.max(1, Number(limit) || 500)
+  const candidates = await db.traces
+    .where('expiresAt')
+    .belowOrEqual(toISO(now))
+    .limit(size)
+    .toArray()
+  const dead = candidates.filter((r) => isExpired(r, now))
   let removed = 0
   for (const r of dead) {
     try {
@@ -149,7 +156,7 @@ export async function pruneExpired({ now = new Date(), limit = 500 } = {}) {
       // 单条删不掉就留着，下一轮再试
     }
   }
-  return { removed, remaining: rows.length - removed }
+  return { removed, remaining: (await db.traces.count()) }
 }
 
 /** 某题的过程时间线，供详情页展示；默认不含原话片段 */

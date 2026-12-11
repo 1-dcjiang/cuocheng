@@ -154,7 +154,11 @@ export async function loadImage(source) {
  *
  * @param {File|Blob|string|CanvasImageSource} source
  * @param {{maxEdge?:number, quality?:number, crop?:{x:number,y:number,w:number,h:number}|null}} [opts]
- * @returns {Promise<{dataUrl:string, blob:Blob, width:number, height:number, sourceWidth:number, sourceHeight:number}>}
+ * @returns {Promise<{dataUrl:string, blob:Blob, width:number, height:number,
+ *   sourceWidth:number, sourceHeight:number,
+ *   crop:{x:number,y:number,w:number,h:number}}>}
+ *   sourceWidth/Height 是原图尺寸；crop 是这张结果对应原图的哪个区域（未裁剪即整张）。
+ *   二次裁剪必须以上一次的 crop 为基准换算，否则会把"原图坐标"套到"裁过的图"上。
  */
 export async function compressImage(source, opts = {}) {
   const maxEdge = opts.maxEdge ?? MAX_EDGE
@@ -183,7 +187,15 @@ export async function compressImage(source, opts = {}) {
       if (canvas.toBlob) canvas.toBlob((b) => resolve(b || dataUrlToBlob(dataUrl)), 'image/jpeg', quality)
       else resolve(dataUrlToBlob(dataUrl))
     })
-    return { dataUrl, blob, width: target.width, height: target.height, sourceWidth: sw, sourceHeight: sh }
+    return {
+      dataUrl,
+      blob,
+      width: target.width,
+      height: target.height,
+      sourceWidth: sw,
+      sourceHeight: sh,
+      crop: crop || { x: 0, y: 0, w: sw, h: sh }
+    }
   } finally {
     cleanup?.()
   }
