@@ -11,6 +11,8 @@
     "test": "node tests/run-all.mjs && node --test \"test/*.test.js\"",
     "cap:sync": "npm run build && cap sync android",
     "cap:open": "cap open android",
+    "android:patch-manifest": "node scripts/patch-android-manifest.mjs",
+    "android:patch-manifest:check": "node scripts/patch-android-manifest.mjs --check",
     "android:debug": "cd android && gradlew.bat assembleDebug",
     "android:debug:unix": "cd android && ./gradlew assembleDebug"
   },
