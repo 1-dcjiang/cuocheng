@@ -57,7 +57,9 @@ export function longestWrongStreak(attempts) {
 export function struggleOf({ knowledgePointId = null, name = '', attempts = [], traces = [], now = new Date() } = {}) {
   const list = chronological(attempts)
   const rounds = list.length
-  const wrong = list.filter((a) => a.correct !== true).length
+  // 看答案的作答在库里也记成 correct=false，但它单独算"看答案"，不能同时再算一次"答错"，
+  // 否则同一轮会在证据与排序分里被数两遍
+  const wrong = list.filter((a) => a.correct !== true && a.revealed !== true).length
   const revealed = list.filter((a) => a.revealed === true).length
   const traceList = Array.isArray(traces) ? traces : []
   const demotions = traceList.filter((t) => t.recordKind === 'trace' && t.step === 'demoted').length

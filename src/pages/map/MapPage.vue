@@ -66,14 +66,17 @@
 <script setup>
 import { ref, onMounted, computed } from 'vue'
 import { db } from '../../lib/db.js'
-import { bandOf } from '../../lib/mastery.js'
+import { bandOf, masteryNow } from '../../lib/mastery.js'
 import { causeLabel } from '../../lib/attribute.js'
 
 const points = ref([])
 const active = ref(null)
 
 onMounted(async () => {
-  points.value = await db.knowledgePoints.toArray()
+  const rows = await db.knowledgePoints.toArray()
+  // 地图随时打开，颜色必须按"此刻"重算衰减；库里存的是上次作答时的数字
+  const now = new Date()
+  points.value = rows.map((kp) => ({ ...kp, mastery: masteryNow(kp, now) }))
 })
 
 const modules = computed(() => {

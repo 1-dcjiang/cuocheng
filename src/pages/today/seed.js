@@ -48,14 +48,16 @@ export async function seedDemo(now = new Date()) {
 
   for (const p of pros) {
     const pid = await db.problems.add({
-      createdAt: toISO(addDays(now, -7)),
+      // 与录题入库保持一致：problems.createdAt 是毫秒时间戳（索引字段混类型会让排序/范围查询失真）
+      createdAt: addDays(now, -7).getTime(),
       rawText: p.stem,
       stem: p.stem,
       studentAnswer: p.studentAnswer,
       answer: p.answer,
       module: p.module,
       knowledgePointId: p.knowledgePointId,
-      type: '解答',
+      // 题型必须用 PROBLEM_TYPES 里的键；'解答' 不在白名单，详情页按类型展示会落到未知分支
+      type: 'solution',
       status: 'active'
     })
     await db.reviews.add({
@@ -70,14 +72,14 @@ export async function seedDemo(now = new Date()) {
 
   // 一道待确认错因的题，用来走归因链路
   const pendingId = await db.problems.add({
-    createdAt: toISO(now),
+    createdAt: now.getTime(),
     rawText: '解方程：2(x − 1) = 3x + 4',
     stem: '解方程：2(x − 1) = 3x + 4，求 x。',
     studentAnswer: 'x = 2',
     answer: 'x = −6',
     module: M.eq,
     knowledgePointId: null,
-    type: '解答',
+    type: 'solution',
     status: 'pending_confirm'
   })
 

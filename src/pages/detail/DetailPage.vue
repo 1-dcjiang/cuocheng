@@ -18,6 +18,7 @@ const emit = defineEmits(['close', 'confirmed'])
 
 const problem = ref(null)
 const missing = ref(false)
+const loadError = ref('')
 // AI 给的候选（最多两个）：只用来排在前面、打个"AI 建议"的标，不限制选择
 const suggested = ref([])
 // 五类错因全量；AI 只给候选，学生认为不是那两类时必须能选别的
@@ -83,35 +84,41 @@ function dayLabel(iso) {
 }
 
 onMounted(async () => {
-  problem.value = await db.problems.get(props.problemId)
-  if (!problem.value) {
+  try {
+    problem.value = await db.problems.get(props.problemId)
+    if (!problem.value) {
+      missing.value = true
+      return
+    }
+    await loadTimeline()
+    await loadStruggle()
+
+    const attr = await db.attributions.where('problemId').equals(props.problemId).first()
+    const normalized = normalizeCauses(attr?.causes)
+    suggested.value = normalized
+    causesText.value = normalized.length ? summarize(normalized) : ''
+    const rest = CAUSE_TYPES.filter((t) => !normalized.some((c) => c.type === t.key)).map((t) => ({
+      type: t.key,
+      label: t.label,
+      reason: ''
+    }))
+    candidates.value = [...normalized, ...rest]
+    // 不预选：让学生真的想一遍错在哪，否则"确认"会退化成连点两下
+    selected.value = ''
+
+    if (props.readonly) {
+      const kp = problem.value.knowledgePointId
+        ? await db.knowledgePoints.get(problem.value.knowledgePointId)
+        : null
+      kpName.value = kp?.name || ''
+      return
+    }
+    await buildKpOptions(attr)
+  } catch (e) {
+    // 以前这里出错就是一片白屏，学生只能干看着
     missing.value = true
-    return
+    loadError.value = e?.message || '这道题读取失败'
   }
-  await loadTimeline()
-  await loadStruggle()
-
-  const attr = await db.attributions.where('problemId').equals(props.problemId).first()
-  const normalized = normalizeCauses(attr?.causes)
-  suggested.value = normalized
-  causesText.value = normalized.length ? summarize(normalized) : ''
-  const rest = CAUSE_TYPES.filter((t) => !normalized.some((c) => c.type === t.key)).map((t) => ({
-    type: t.key,
-    label: t.label,
-    reason: ''
-  }))
-  candidates.value = [...normalized, ...rest]
-  // 不预选：让学生真的想一遍错在哪，否则"确认"会退化成连点两下
-  selected.value = ''
-
-  if (props.readonly) {
-    const kp = problem.value.knowledgePointId
-      ? await db.knowledgePoints.get(problem.value.knowledgePointId)
-      : null
-    kpName.value = kp?.name || ''
-    return
-  }
-  await buildKpOptions(attr)
 })
 
 async function buildKpOptions(attr) {
@@ -193,7 +200,7 @@ async function confirm() {
       <p class="eyebrow">{{ readonly ? '错题详情' : '错因确认' }}</p>
 
       <template v-if="missing">
-        <p class="body">这道题不存在或已经被删除。</p>
+        <p class="body">{{ loadError || '这道题不存在或已经被删除。' }}</p>
         <div class="actions">
           <button class="ghost" @click="emit('close')">关闭</button>
         </div>
@@ -209,8 +216,12 @@ async function confirm() {
       </template>
 
       <template v-if="readonly && !missing">
-        <p class="label">解析</p>
-        <p class="body">{{ problem?.analysis || '这题还没写解析，录题时可以补上' }}</p>
+        <!-- 目前没有任何入口写入 analysis（录题页不采集），空着就整块不显示，
+             免得学生看到"还没写解析"以为是自己的数据丢了 -->
+        <template v-if="problem?.analysis">
+          <p class="label">解析</p>
+          <p class="body">{{ problem.analysis }}</p>
+        </template>
         <p class="label">当时判定的错因</p>
         <p class="body">{{ causesText || '尚未确认错因' }}</p>
         <div class="actions">

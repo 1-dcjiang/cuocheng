@@ -1,5 +1,7 @@
 import { db } from './db.js'
 import { causeLabel } from './attribute.js'
+import { masteryNow } from './mastery.js'
+import { endOfDay } from './schedule.js'
 import { topStruggles } from './struggle-service.js'
 
 function startOfWeek(date) {
@@ -26,10 +28,14 @@ export async function buildWeeklyReport(now = new Date()) {
   const notMastered = totalAttempts - correctAttempts
 
   // -------- 本周复习任务 --------
+  // 必须同时有上界：每做完一道都会生成一条未来到期的排期，
+  // 只卡"周一起"会把还没到点的任务算进分母，完成率永远上不去
+  const weekEndMs = endOfDay(now).getTime()
   const allReviews = await db.reviews.toArray()
-  const weekReviews = allReviews.filter(
-    (r) => new Date(r.dueDate).getTime() >= weekStartMs
-  )
+  const weekReviews = allReviews.filter((r) => {
+    const t = new Date(r.dueDate).getTime()
+    return t >= weekStartMs && t <= weekEndMs
+  })
   const doneReviews = weekReviews.filter((r) => r.status === 'done').length
   const completionRate = weekReviews.length ? doneReviews / weekReviews.length : 0
 
@@ -60,12 +66,14 @@ export async function buildWeeklyReport(now = new Date()) {
     .sort((a, b) => b.count - a.count)
 
   // -------- 薄弱知识点 --------
+  // 用 masteryNow 按"现在"重算衰减：直接读库里的数字，放一个月颜色也不会变，
+  // 而且新建未复习的点 mastery=null 会被 ?? 0 当成"薄弱"报警
   const points = await db.knowledgePoints.toArray()
   const weakPoints = points
-    .filter((p) => (p.mastery ?? 0) < 0.7)
-    .sort((a, b) => (a.mastery ?? 0) - (b.mastery ?? 0))
+    .map((p) => ({ name: p.name, mastery: masteryNow(p, now) }))
+    .filter((p) => p.mastery < 0.7)
+    .sort((a, b) => a.mastery - b.mastery)
     .slice(0, 5)
-    .map((p) => ({ name: p.name, mastery: p.mastery ?? 0 }))
 
   // -------- 活跃天数 --------
   const activeDays = new Set(

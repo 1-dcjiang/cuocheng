@@ -1,4 +1,5 @@
 import { db } from './db.js'
+import { anchorKeyOf } from './guardrails.js'
 import { rankStruggles, struggleOf } from './struggle.js'
 
 /**
@@ -37,11 +38,16 @@ export async function struggleForKnowledgePoint(kpId, { now = new Date() } = {})
   const kp = await db.knowledgePoints.get(Number(kpId))
   if (!kp) return null
   const problems = await db.problems.where('knowledgePointId').equals(kp.id).toArray()
-  const pids = new Set(problems.map((p) => p.id))
-  const reviews = (await db.reviews.toArray()).filter((r) => pids.has(r.problemId))
-  const rids = new Set(reviews.map((r) => r.id))
-  const attempts = (await db.attempts.toArray()).filter((a) => rids.has(a.reviewId))
-  const traces = (await db.traces.toArray()).filter((t) => t.anchorKind === 'problem' && pids.has(t.anchorId))
+  const pids = problems.map((p) => p.id)
+  if (!pids.length) return struggleOf({ knowledgePointId: kp.id, name: kp.name, attempts: [], traces: [], now })
+  // 索引取数，别整表拉；卡点详情是每次打开详情页都会调的
+  const reviews = await db.reviews.where('problemId').anyOf(pids).toArray()
+  const rids = reviews.map((r) => r.id)
+  const attempts = rids.length ? await db.attempts.where('reviewId').anyOf(rids).toArray() : []
+  const traces = await db.traces
+    .where('anchorKey')
+    .anyOf(pids.map((id) => anchorKeyOf('problem', id)))
+    .toArray()
   return struggleOf({ knowledgePointId: kp.id, name: kp.name, attempts, traces, now })
 }
 
