@@ -11,11 +11,14 @@
     "test": "node tests/run-all.mjs && node --test \"test/*.test.js\"",
     "cap:sync": "npm run build && cap sync android",
     "cap:open": "cap open android",
-    "android:debug": "cd android && gradlew assembleDebug"
+    "android:debug": "cd android && gradlew.bat assembleDebug",
+    "android:debug:unix": "cd android && ./gradlew assembleDebug"
   },
   "dependencies": {
     "@capacitor/android": "^7.0.0",
     "@capacitor/core": "^7.0.0",
+    "@capacitor/filesystem": "^7.1.9",
+    "@capacitor/share": "^7.0.4",
     "dexie": "^4.0.10",
     "html2canvas": "^1.4.1",
     "jspdf": "^4.2.1",
@@ -26,10 +29,5 @@
     "@vitejs/plugin-vue": "^5.2.1",
     "fake-indexeddb": "^6.2.8",
     "vite": "^6.0.7"
-  },
-  "pnpm": {
-    "onlyBuiltDependencies": [
-      "esbuild"
-    ]
   }
 }

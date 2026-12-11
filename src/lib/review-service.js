@@ -7,11 +7,13 @@ const toISO = (d) => new Date(d).toISOString()
 
 /** 某个知识点下的作答、排期完成情况，供掌握度计算 */
 async function loadKnowledgePointStats(kpId, now = new Date()) {
+  // 全部走索引：每次作答都整表 toArray，题量上来后提交会明显变慢
   const problems = await db.problems.where('knowledgePointId').equals(kpId).toArray()
-  const pids = new Set(problems.map((p) => p.id))
-  const reviews = await db.reviews.filter((r) => pids.has(r.problemId)).toArray()
-  const rids = new Set(reviews.map((r) => r.id))
-  const attempts = (await db.attempts.toArray()).filter((a) => rids.has(a.reviewId))
+  const pids = problems.map((p) => p.id)
+  if (!pids.length) return { attempts: [], totalReviews: 0, doneReviews: 0 }
+  const reviews = await db.reviews.where('problemId').anyOf(pids).toArray()
+  const rids = reviews.map((r) => r.id)
+  const attempts = rids.length ? await db.attempts.where('reviewId').anyOf(rids).toArray() : []
   // 完成率只看"已经到期"的排期。把刚生成、还没到点的排期算进分母，
   // 会让完成率永久被拉低，掌握度也跟着偏低
   const dueReviews = reviews.filter((r) => new Date(r.dueDate) <= endOfDay(now))
@@ -227,21 +229,29 @@ const normalizeName = (s) => String(s ?? '').replace(/\s+/g, '').toLowerCase()
  * 必须在 confirmAttribution 的事务内调用（读-判重-写要么都成，要么都不成）。
  */
 async function resolveKnowledgePoint({ id, name, module }) {
+  const clean = typeof name === 'string' ? name.trim() : ''
   const n = Number(id)
-  if (id != null && id !== '' && Number.isInteger(n) && n >= 0) {
+  const hasId = id != null && id !== '' && Number.isInteger(n) && n >= 0
+  // 显式给了名字、且这个名字确实是库里已有的知识点，就以名字为准：
+  // 否则学生把题改挂到"移项"上，却因为题目已带旧 id 而被忽略，等于白改。
+  // 名字对不上任何已有知识点时退回 id：AI 建议的名字常和库里差一两个字，
+  // 一律按新名字建点会让地图上长出一堆近似重复的知识点。
+  if (clean) {
+    const all = await db.knowledgePoints.toArray()
+    const key = normalizeName(clean)
+    const mod = module || null
+    // 先找同模块同名的，再放宽到同名；初中数学同名知识点极少，宁可合并也不要"移项"建出三条
+    const found =
+      all.find((k) => normalizeName(k.name) === key && (k.module || null) === mod) ||
+      all.find((k) => normalizeName(k.name) === key)
+    if (found) return found
+  }
+  if (hasId) {
     const kp = await db.knowledgePoints.get(n)
     if (kp) return kp
   }
-  const clean = typeof name === 'string' ? name.trim() : ''
   if (!clean) return null
-  const all = await db.knowledgePoints.toArray()
-  const key = normalizeName(clean)
   const mod = module || null
-  // 先找同模块同名的，再放宽到同名；初中数学同名知识点极少，宁可合并也不要"移项"建出三条
-  const found =
-    all.find((k) => normalizeName(k.name) === key && (k.module || null) === mod) ||
-    all.find((k) => normalizeName(k.name) === key)
-  if (found) return found
   const newId = await db.knowledgePoints.add({
     module: mod || '未分类',
     name: clean,
@@ -381,7 +391,12 @@ export async function markAnsweredToday(today = new Date()) {
   return db.transaction('rw', db.meta, async () => {
     const key = dayKey(today)
     const rec = await db.meta.get(PROGRESS_KEY)
-    if (!rec || rec.date !== key) return null
+    if (!rec || rec.date !== key) {
+      // 跨过零点后的第一道：进度记录还是昨天的，不能返回 null 让这道白做
+      const fresh = { key: PROGRESS_KEY, date: key, total: 1, done: 1 }
+      await db.meta.put(fresh)
+      return fresh
+    }
     const done = rec.done + 1
     const total = Math.max(rec.total, done)
     await db.meta.put({ ...rec, done, total })

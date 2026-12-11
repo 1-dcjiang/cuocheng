@@ -62,7 +62,9 @@ export function createNativeFetch(request = (opts) => CapacitorHttp.request(opts
       readTimeout: timeoutMs
     })
 
-    // 原生请求不认 AbortSignal，这里手动接上：上层用 signal 控制总时长
+    // 注意：CapacitorHttp 没有取消能力。这里的"取消"只是让上层尽快拿到失败、
+    // 不再等结果；原生请求本身会在后台跑完（服务端仍可能计费、仍会返回）。
+    // 所以超时后如果触发重试，网络上实际是两次请求——不要靠取消来做"防重复提交"。
     let onAbort
     const aborted = new Promise((_, reject) => {
       onAbort = () => {

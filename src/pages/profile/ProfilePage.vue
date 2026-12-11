@@ -12,10 +12,10 @@
       </p>
 
       <label class="pf-label">API Key</label>
-      <input v-model="apiKey" type="text" class="pf-input" placeholder="粘贴你的 API Key" />
+      <input v-model="apiKey" type="password" autocomplete="off" class="pf-input" placeholder="粘贴你的 API Key" />
 
       <label class="pf-label">服务端点</label>
-      <input v-model="endpoint" type="text" class="pf-input" />
+      <input v-model="endpoint" type="url" class="pf-input" placeholder="https://…/chat/completions" />
 
       <label class="pf-label">模型</label>
       <input v-model="model" type="text" class="pf-input" />
@@ -35,8 +35,27 @@
         <input type="file" accept=".json" @change="onImport" class="pf-file" />
       </div>
 
+      <!-- 导入二次确认：WebView 不弹 window.confirm，确认必须做在页面里 -->
+      <div v-if="pendingImport" class="pf-confirm">
+        <p class="pf-confirm-title">即将导入 {{ pendingSummary }}</p>
+        <p class="pf-warn">导入会覆盖本机现有全部数据（题目、错因、排期、作答与过程记录），无法撤销。</p>
+        <div class="pf-row">
+          <button class="pf-btn pf-btn-primary" :disabled="importing" @click="confirmImport">确认导入</button>
+          <button class="pf-btn" :disabled="importing" @click="pendingImport = null">取消</button>
+        </div>
+      </div>
+
       <div class="pf-row">
-        <button class="pf-btn pf-btn-danger" @click="onClear">清空全部数据</button>
+        <button class="pf-btn pf-btn-danger" @click="confirmingClear = true">清空全部数据</button>
+      </div>
+
+      <div v-if="confirmingClear" class="pf-confirm">
+        <p class="pf-confirm-title">确定清空全部数据？</p>
+        <p class="pf-warn">将同时清除本机保存的 API Key 与端点配置。此操作不可恢复。</p>
+        <div class="pf-row">
+          <button class="pf-btn pf-btn-danger" :disabled="clearing" @click="doClear">确认清空</button>
+          <button class="pf-btn" :disabled="clearing" @click="confirmingClear = false">取消</button>
+        </div>
       </div>
     </section>
 
@@ -45,10 +64,10 @@
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue'
-import { downloadArchive, importArchive, clearAll } from '../../lib/exporter.js'
+import { ref, computed, onMounted } from 'vue'
+import { downloadArchive, importArchive, readArchive, clearAll, TABLE_LABELS } from '../../lib/exporter.js'
 import {
-  getApiKey, setApiKey,
+  getApiKey, setApiKey, validateEndpoint,
   getEndpoint, setEndpoint,
   getModel, setModel
 } from '../../lib/ai.js'
@@ -57,6 +76,10 @@ const message = ref('')
 const apiKey = ref('')
 const endpoint = ref('')
 const model = ref('')
+const pendingImport = ref(null)
+const importing = ref(false)
+const confirmingClear = ref(false)
+const clearing = ref(false)
 
 onMounted(() => {
   apiKey.value = getApiKey()
@@ -65,6 +88,11 @@ onMounted(() => {
 })
 
 function saveConfig() {
+  const check = validateEndpoint(endpoint.value)
+  if (!check.ok) {
+    message.value = '没保存：' + check.message
+    return
+  }
   setApiKey(apiKey.value.trim())
   setEndpoint(endpoint.value.trim())
   setModel(model.value.trim())
@@ -73,26 +101,58 @@ function saveConfig() {
 
 async function onExport() {
   try {
-    await downloadArchive()
-    message.value = '导出成功，请查看下载文件夹'
+    const how = await downloadArchive()
+    message.value =
+      how === 'canceled'
+        ? '已取消导出（文件还在缓存里，可以再导一次）'
+        : how === 'shared'
+          ? '档案已生成，请在系统分享面板里选「保存到文件」'
+          : '导出成功，请查看下载文件夹'
   } catch (e) {
-    message.value = '导出失败：' + e.message
+    message.value = '导出失败：' + (e?.message || '未知原因')
   }
 }
 
 async function onImport(event) {
   const file = event.target.files?.[0]
+  event.target.value = ''
   if (!file) return
   try {
-    await importArchive(file)
-    message.value = '导入成功'
+    // 只解析校验，不动库；确认后才真正写入
+    const parsed = await readArchive(file)
+    pendingImport.value = { file, parsed }
+    message.value = ''
   } catch (e) {
+    pendingImport.value = null
     message.value = '导入失败：' + e.message
   }
 }
 
-async function onClear() {
-  if (!confirm('确定要清空全部数据吗？将同时清除本机保存的 API Key 与端点配置。此操作不可恢复。')) return
+const pendingSummary = computed(() => {
+  const counts = pendingImport.value?.parsed?.counts || {}
+  return Object.keys(counts)
+    .filter((k) => counts[k] > 0)
+    .map((k) => `${TABLE_LABELS[k] || k} ${counts[k]} 条`)
+    .join('、') || '空档案'
+})
+
+async function confirmImport() {
+  if (!pendingImport.value || importing.value) return
+  importing.value = true
+  try {
+    await importArchive(pendingImport.value.file, { parsed: pendingImport.value.parsed })
+    message.value = '导入成功，已覆盖原有数据'
+    pendingImport.value = null
+  } catch (e) {
+    message.value = '导入失败：' + e.message
+  } finally {
+    importing.value = false
+  }
+}
+
+async function doClear() {
+  if (clearing.value) return
+  clearing.value = true
   try {
     await clearAll()
     // V7 计划 4.4：清空数据时一并清除 Key 与端点配置（Key 只在 localStorage，不在库里）
@@ -102,9 +162,12 @@ async function onClear() {
     apiKey.value = ''
     endpoint.value = getEndpoint()
     model.value = getModel()
+    confirmingClear.value = false
     message.value = '已清空（含 API Key 与端点配置）'
   } catch (e) {
     message.value = '清空失败：' + e.message
+  } finally {
+    clearing.value = false
   }
 }
 </script>
@@ -212,5 +275,23 @@ async function onClear() {
   border-radius: 10px;
   color: #2563c9;
   font-size: 15px;
+}
+.pf-confirm {
+  margin: 12px 0;
+  padding: 14px 16px;
+  border: 1px solid #f3d3cf;
+  border-radius: 12px;
+  background: #fff7f6;
+}
+.pf-confirm-title {
+  margin: 0 0 6px;
+  font-weight: 600;
+  color: #b03a2e;
+}
+.pf-warn {
+  margin: 0 0 6px;
+  font-size: 14px;
+  line-height: 1.6;
+  color: #a34a3f;
 }
 </style>

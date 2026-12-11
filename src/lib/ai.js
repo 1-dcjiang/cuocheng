@@ -63,6 +63,29 @@ export function setEndpoint(url) {
   else localStorage.removeItem(ENDPOINT_STORAGE)
 }
 
+const LOCAL_HOSTS = ['localhost', '127.0.0.1', '::1', '[::1]']
+
+/**
+ * 端点校验：Key 会以 Bearer 头发往这个地址，必须是 https。
+ * 只对本机调试地址放行 http——拼错的域名或被钓鱼的端点会把 Key 明文送出去。
+ * @param {string} url 空串表示用默认端点
+ * @returns {{ok:boolean, message:string}}
+ */
+export function validateEndpoint(url) {
+  const text = String(url ?? '').trim()
+  if (!text) return { ok: true, message: '' }
+  let u
+  try {
+    u = new URL(text)
+  } catch {
+    return { ok: false, message: '端点不是完整网址，需要形如 https://…/chat/completions' }
+  }
+  if (u.protocol === 'https:') return { ok: true, message: '' }
+  if (u.protocol === 'http:' && LOCAL_HOSTS.includes(u.hostname)) return { ok: true, message: '' }
+  return { ok: false, message: '端点必须是 https（仅本机调试允许 http://localhost）' }
+}
+
+
 export function getModel() {
   return localStorage.getItem(MODEL_STORAGE) || DEFAULT_MODEL
 }
