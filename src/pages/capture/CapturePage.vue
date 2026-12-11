@@ -15,12 +15,13 @@ import {
   setEndpoint,
   getModel,
   setModel,
+  validateEndpoint,
   DEFAULT_PROVIDER,
   DEFAULT_MODEL,
   ERR,
   MODULES
 } from '../../lib/ai.js'
-import { compressImage, imageFromClipboard, scaleRect } from '../../lib/image.js'
+import { compressImage, clampCropRect, imageFromClipboard } from '../../lib/image.js'
 import { saveProblem, PROBLEM_TYPES } from './store.js'
 
 const emit = defineEmits(['saved'])
@@ -61,6 +62,8 @@ const videoEl = ref(null)
 const cameraOn = ref(false)
 const cameraError = ref('')
 let stream = null
+// 授权弹窗期间用户可能切走页面：卸载后再拿到 stream，必须自己关掉，否则摄像头一直亮着
+let disposed = false
 
 // 裁剪
 const overlayEl = ref(null)
@@ -144,9 +147,18 @@ async function startCamera() {
     return
   }
   try {
-    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false })
+    const s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false })
+    if (disposed) {
+      s.getTracks().forEach((t) => t.stop())
+      return
+    }
+    stream = s
     cameraOn.value = true
     await nextTick()
+    if (disposed) {
+      stopCamera()
+      return
+    }
     if (videoEl.value) videoEl.value.srcObject = stream
   } catch {
     cameraError.value = '相机打开失败（可能未授权），请改用「图片 / 粘贴」'
@@ -215,12 +227,38 @@ function onPointerUp() {
 }
 
 async function applyCrop() {
-  if (!cropRect.value || !originalFile.value) return
+  if (!cropRect.value || !originalFile.value || !preview.value) return
   const r = overlayEl.value.getBoundingClientRect()
-  const sx = preview.value.sourceWidth / r.width
-  const sy = preview.value.sourceHeight / r.height
+  if (!r.width || !r.height) return
+  // 当前显示的图可能已经被裁过一次：框选坐标要换算成"这张图对应的原图区域"里的相对位置，
+  // 再用原图 + 绝对坐标去裁。直接按 originalFile 的原图尺寸换算，第二次裁剪必然裁错地方。
+  const base = preview.value.crop || {
+    x: 0,
+    y: 0,
+    w: preview.value.sourceWidth,
+    h: preview.value.sourceHeight
+  }
+  const clamp01 = (v) => Math.min(Math.max(v, 0), 1)
+  const fx0 = clamp01(cropRect.value.x / r.width)
+  const fy0 = clamp01(cropRect.value.y / r.height)
+  const fx1 = clamp01((cropRect.value.x + cropRect.value.w) / r.width)
+  const fy1 = clamp01((cropRect.value.y + cropRect.value.h) / r.height)
+  const crop = clampCropRect(
+    {
+      x: base.x + fx0 * base.w,
+      y: base.y + fy0 * base.h,
+      w: (fx1 - fx0) * base.w,
+      h: (fy1 - fy0) * base.h
+    },
+    preview.value.sourceWidth,
+    preview.value.sourceHeight
+  )
+  if (!crop) {
+    notify('框选区域太小，换个大一点的框', 'warn')
+    return
+  }
   try {
-    preview.value = await compressImage(originalFile.value, { crop: scaleRect(cropRect.value, sx, sy) })
+    preview.value = await compressImage(originalFile.value, { crop })
     cropRect.value = null
     notify('已按框选区域裁剪并重新压缩', 'ok')
   } catch {
@@ -344,6 +382,11 @@ function openSettings() {
 }
 
 function saveSettings() {
+  const check = validateEndpoint(endpointInput.value)
+  if (!check.ok) {
+    notify('没保存：' + check.message, 'err')
+    return
+  }
   setApiKey(keyInput.value.trim())
   setEndpoint(endpointInput.value.trim())
   setModel(modelInput.value.trim())
@@ -352,8 +395,12 @@ function saveSettings() {
   notify(getApiKey() ? '已保存 Key 与端点' : '已保存端点；Key 仍为空', 'ok')
 }
 
-onMounted(() => window.addEventListener('paste', onPaste))
+onMounted(() => {
+  disposed = false
+  window.addEventListener('paste', onPaste)
+})
 onBeforeUnmount(() => {
+  disposed = true
   window.removeEventListener('paste', onPaste)
   stopCamera()
   clearTimeout(toastTimer)

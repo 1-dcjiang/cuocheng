@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import { countPendingConfirm, ensureTodayProgress, listPendingProblems, loadTodayQueue, markAnsweredToday, submitAnswer } from '../../lib/review-service'
+import { startOfDay } from '../../lib/schedule'
 import { seedDemo } from './seed'
 import DetailPage from '../detail/DetailPage.vue'
 
@@ -56,6 +57,19 @@ async function refresh({ silent = false } = {}) {
 
 onMounted(refresh)
 
+/**
+ * 下次什么时候见：按服务端返回的真实到期日算，不要写死"明天"。
+ * 排期是"档位 + 答错再顺延一天"——第 1 档答错其实是 2 天后，第 4 档答错是 8 天后。
+ */
+function whenNext(iso) {
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return '下次'
+  const days = Math.round((startOfDay(d) - startOfDay(new Date())) / 86400000)
+  if (days <= 0) return '今天'
+  if (days === 1) return '明天'
+  return `${days} 天后`
+}
+
 async function answer(item, correct) {
   if (busy.value) return
   busy.value = true
@@ -75,8 +89,8 @@ async function answer(item, correct) {
         : r.mastered
           ? '四档走满，这个知识点记为已掌握。'
           : correct
-            ? '已记录。下次按排期再见。'
-            : '已记录。退回更短的间隔，明天再来一次。'
+            ? `已记录。${whenNext(r.dueDate)}再复习一次。`
+            : `已记录。${whenNext(r.dueDate)}再来一次。`
     )
     await refresh({ silent: true })
   } catch (e) {
@@ -111,11 +125,17 @@ async function toggleAnswer(item) {
     } catch { /* 进度写失败忽略 */ }
   } catch (e) {
     // 另一个标签页已经提交过：不打扰，直接按"看过了"处理
-    if (!/已经提交过/.test(e?.message || '')) showToast(e?.message || '读取答案失败，请刷新重试')
+    if (/已经提交过/.test(e?.message || '')) return
+    // 真的没提交成功：把"已看过"的状态退回来，否则卡片只剩"下一道"，
+    // 这条排期其实还是 pending，学生刷新前再也作不了答
+    peeked.value[item.reviewId] = false
+    revealed.value[item.reviewId] = false
+    showToast(e?.message || '读取答案失败，请刷新重试')
   }
 }
 
-async function loadDemo() {  const seeded = await seedDemo()
+async function loadDemo() {
+  const seeded = await seedDemo()
   showToast(seeded ? '已载入示例数据' : '已有数据，不重复载入')
   await refresh()
 }

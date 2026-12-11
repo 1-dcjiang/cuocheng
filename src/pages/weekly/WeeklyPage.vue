@@ -6,7 +6,7 @@
     </header>
 
     <section class="wk-card">
-      <p class="wk-comment">{{ report ? report.comment : '加载中...' }}</p>
+      <p class="wk-comment">{{ loadError || (report ? report.comment : '加载中...') }}</p>
 
       <div class="wk-stats" v-if="report">
         <div class="wk-stat">
@@ -56,26 +56,33 @@
     </section>
 
     <div class="wk-actions">
-      <button class="wk-btn" @click="onExportPdf" :disabled="exporting">
+      <button class="wk-btn" @click="onExportPdf" :disabled="exporting || !report">
         {{ exporting ? '导出中...' : '📄 导出 PDF' }}
       </button>
+      <p v-if="exportMsg" class="wk-export-msg">{{ exportMsg }}</p>
     </div>
-
-    <div ref="reportRef" style="position: absolute; left: -9999px; top: 0;" v-if="false"></div>
   </div>
 </template>
 
 <script setup>
 import { ref, onMounted, computed } from 'vue'
 import { buildWeeklyReport } from '../../lib/weekly.js'
+import { saveBlob } from '../../lib/save-file.js'
 import html2canvas from 'html2canvas'
 import { jsPDF } from 'jspdf'
 
 const report = ref(null)
+const loadError = ref('')
 const exporting = ref(false)
+const exportMsg = ref('')
 
 onMounted(async () => {
-  report.value = await buildWeeklyReport()
+  try {
+    report.value = await buildWeeklyReport()
+  } catch (e) {
+    // 不吞错：否则页面永远停在"加载中..."，学生以为是网络慢
+    loadError.value = '周报读取失败：' + (e?.message || '本地数据异常') + '，请刷新重试'
+  }
 })
 
 const correctRate = computed(() =>
@@ -113,17 +120,44 @@ async function onExportPdf() {
   const el = document.querySelector('.wk')
   if (!el) return
   exporting.value = true
+  exportMsg.value = ''
   try {
     const canvas = await html2canvas(el, { scale: 2, backgroundColor: '#ffffff' })
-    const imgData = canvas.toDataURL('image/png')
     const pdf = new jsPDF('p', 'mm', 'a4')
     const pageWidth = pdf.internal.pageSize.getWidth()
-    const imgHeight = (canvas.height * pageWidth) / canvas.width
-    pdf.addImage(imgData, 'PNG', 0, 0, pageWidth, imgHeight)
+    const pageHeight = pdf.internal.pageSize.getHeight()
+    const fullHeight = (canvas.height * pageWidth) / canvas.width
+
+    if (fullHeight <= pageHeight) {
+      pdf.addImage(canvas.toDataURL('image/png'), 'PNG', 0, 0, pageWidth, fullHeight)
+    } else {
+      // 超过一页要按页高切片：addImage 不会自动分页，之前第二页以后的内容直接被截掉
+      const sliceH = Math.floor((canvas.width * pageHeight) / pageWidth)
+      let y = 0
+      let first = true
+      while (y < canvas.height) {
+        const h = Math.min(sliceH, canvas.height - y)
+        const slice = document.createElement('canvas')
+        slice.width = canvas.width
+        slice.height = h
+        slice.getContext('2d').drawImage(canvas, 0, y, canvas.width, h, 0, 0, canvas.width, h)
+        if (!first) pdf.addPage()
+        pdf.addImage(slice.toDataURL('image/png'), 'PNG', 0, 0, pageWidth, (h * pageWidth) / canvas.width)
+        y += h
+        first = false
+      }
+    }
+
     const stamp = new Date().toISOString().slice(0, 10)
-    pdf.save(`cuocheng-weekly-${stamp}.pdf`)
+    const how = await saveBlob(pdf.output('blob'), `cuocheng-weekly-${stamp}.pdf`)
+    exportMsg.value =
+      how === 'canceled'
+        ? '已取消导出'
+        : how === 'shared'
+          ? '已生成，请在分享面板里选「保存到文件」'
+          : '已导出到下载文件夹'
   } catch (e) {
-    alert('导出 PDF 失败：' + e.message)
+    exportMsg.value = '导出 PDF 失败：' + (e?.message || '未知原因')
   } finally {
     exporting.value = false
   }
@@ -259,5 +293,10 @@ async function onExportPdf() {
 }
 .wk-btn:disabled {
   opacity: 0.6;
+}
+.wk-export-msg {
+  margin: 10px 0 0;
+  font-size: 14px;
+  color: #5b6b7c;
 }
 </style>
