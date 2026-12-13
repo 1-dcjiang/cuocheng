@@ -236,10 +236,11 @@ test('作答后自动留下过程记录，确认错因后缺口消解', async ()
 test('知识点跨档时留一条阶段快照，同档重复作答不再写', async () => {
   await clearAll()
   const { problemId, reviewId, kpId } = await makeProblem({ stage: 0 })
-  // 先把知识点摆成"扎实"：最近全对、计划全做完
+  // 先把知识点摆成"扎实"：最近全对、计划全做完，且刚刚复习过
+  // （masteryAt 必须是"现在"：衰减作用在正确率上之后，11 天没碰已经不够 solid 了）
   await db.knowledgePoints.update(kpId, {
     masteryParts: { recent: 1, completion: 1 },
-    masteryAt: toISO(BASE)
+    masteryAt: toISO(new Date())
   })
 
   // 答错一次：最近正确率掉到 0，掌握度从 solid 落到 consolidating

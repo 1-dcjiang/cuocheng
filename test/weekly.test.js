@@ -56,12 +56,24 @@ test('薄弱点：按现在重算衰减，不直接读库里的旧数字', async
   assert.ok(stale.mastery < 0.1, `衰减后应远低于 0.1，实际 ${stale.mastery}`)
 })
 
-test('薄弱点：新建未复习的知识点不能被当成 0 分红', async () => {
+test('薄弱点：一次没复习过的点不进下周重点，只单列计数', async () => {
   await db.knowledgePoints.add({ module: '测试', name: '刚建的点', mastery: null, masteryParts: null, masteryAt: null })
   const r = await buildWeeklyReport()
-  const p = r.weakPoints.find((x) => x.name === '刚建的点')
-  assert.ok(p, '0.5 仍低于 0.7 阈值，会出现在待巩固列表里')
-  assert.equal(p.mastery, 0.5, '没有作答记录时按 0.5 起步，而不是 0')
+  assert.equal(r.weakPoints.length, 0, '冷启动占位值不是诊断结论')
+  assert.equal(r.unreviewedCount, 1)
+})
+
+test('薄弱点：真复习过但放久了的点仍会被找出来', async () => {
+  await db.knowledgePoints.add({
+    module: '测试',
+    name: '复习过又放了很久',
+    mastery: 0.9,
+    masteryParts: { recent: 1, completion: 0 },
+    masteryAt: toISO(day(-30))
+  })
+  const r = await buildWeeklyReport()
+  assert.deepEqual(r.weakPoints.map((p) => p.name), ['复习过又放了很久'])
+  assert.equal(r.unreviewedCount, 0)
 })
 
 test('周报：本周作答按 createdAt 归周，答案正确率对得上', async () => {

@@ -1,8 +1,15 @@
 /**
  * 掌握度：按最近表现算，不按"做过几次"算。
- * m = 0.6 · R + 0.2 · C + 0.2 · e^(-t/14)
+ * m = 0.6 · R · d + 0.2 · C + 0.2 · d,  d = e^(-t/14)
  *
  * R 近三次作答正确率，C 计划完成率，t 距上次复习天数。
+ *
+ * 衰减必须乘在"记忆项 R"上，而不是只挂在它自己的 0.2 上：只要 R=C=1，
+ * 旧写法 m = 0.6 + 0.2 + 0.2d 恒 ≥ 0.8，放六十天也不会掉出"已掌握"，
+ * 于是地图永远是绿的、周报永远不喊人复习。乘上去之后，
+ * t=0 → 1.0，t=14 → ≈0.49，t=30 → ≈0.29，t=60 → ≈0.21，
+ * 也就是"一个周期没碰就转黄，两个周期没碰就转红"。
+ *
  * 权重与 14 天是工程先验，写在 meta 里可配置；二十人一周的样本不足以严格校准，
  * 只做方向性粗调。
  */
@@ -26,7 +33,7 @@ export function recentAccuracy(attempts, size = 3) {
 export function calcMastery({ recentAccuracy = 0.5, completionRate = 0, daysSinceReview = 0 }) {
   const decay = Math.exp(-Math.max(0, daysSinceReview) / DECAY_DAYS)
   return (
-    WEIGHTS.recent * recentAccuracy +
+    WEIGHTS.recent * recentAccuracy * decay +
     WEIGHTS.completion * completionRate +
     WEIGHTS.decay * decay
   )
@@ -51,6 +58,15 @@ export function bandOf(mastery) {
   if (mastery < BANDS.weak) return 'weak'
   if (mastery < BANDS.solid) return 'consolidating'
   return 'solid'
+}
+
+/**
+ * 读过一次没有：`masteryParts` 只在真正复习过之后才写入。
+ * 没有它的知识点既不该算"掌握"，也不该被当成"薄弱"——
+ * 它只是还没开始，硬塞进下周重点等于拿冷启动数据冒充诊断结论。
+ */
+export function isReviewed(kp) {
+  return Boolean(kp?.masteryParts)
 }
 
 /**
