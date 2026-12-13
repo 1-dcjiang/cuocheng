@@ -175,6 +175,46 @@ test('requestJSON：两次均超时 → 抛 TIMEOUT，attempts=2', async () => {
   assert.equal(calls, 2)
 })
 
+test('requestJSON：响应头已到、响应体卡住 → 同样按超时收口，不会一直"识别中"', async () => {
+  let calls = 0
+  const fetchImpl = async (url, { signal }) => {
+    calls++
+    return {
+      ok: true,
+      status: 200,
+      text: async () => '',
+      json: () =>
+        new Promise((_, reject) => {
+          signal.addEventListener('abort', () =>
+            reject(Object.assign(new Error('aborted'), { name: 'AbortError' }))
+          )
+        })
+    }
+  }
+  await assert.rejects(
+    () => requestJSON({ prompt: 'p', fetchImpl, timeoutMs: 30, retryDelayMs: 1 }),
+    (e) => e.code === ERR.TIMEOUT && e.attempts === 2
+  )
+  assert.equal(calls, 2)
+})
+
+test('requestJSON：库里的端点不是 https（也不是本机）→ 拒绝发请求，Key 不外送', async () => {
+  setEndpoint('http://example.com/v1/chat/completions')
+  let calls = 0
+  await assert.rejects(
+    () =>
+      requestJSON({
+        prompt: 'p',
+        fetchImpl: async () => {
+          calls++
+          return okResponse('{}')
+        }
+      }),
+    (e) => e.code === ERR.NETWORK && /端点配置不合法/.test(e.message)
+  )
+  assert.equal(calls, 0, '不合法端点上一个请求都不该发')
+})
+
 test('requestJSON：401 → INVALID_KEY 且不重试', async () => {
   let calls = 0
   const fetchImpl = async () => { calls++; return okResponse('unauthorized', 401) }

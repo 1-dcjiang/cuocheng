@@ -143,6 +143,53 @@ export async function readArchive(file, opts = {}) {
     total += rows.length
   }
 
+  // 导入是"整库覆盖"：只给一张表的档案会把其余表清空，
+  // {"data":{"problems":[{"stem":"x"}]}} 就成了"顺手清掉全部排期与作答"的合法输入。
+  // 题目与排期是这套数据的最小闭环，缺一个就不是备份，是半成品
+  const lacking = ['problems', 'reviews'].filter((t) => !Array.isArray(data[t]))
+  if (lacking.length) {
+    throw new Error(
+      `档案缺少「${lacking.map((t) => TABLE_LABELS[t] || t).join('、')}」——导入会覆盖整库，` +
+        '至少要有题目与排期两份数据。现有数据未动'
+    )
+  }
+
+  // 外键：排期指向不存在的题，导入后就是永远不进队列的孤儿行
+  const problemIds = new Set()
+  for (let i = 0; i < data.problems.length; i++) {
+    const p = data.problems[i]
+    if (!Number.isFinite(p.id)) {
+      throw new Error(`「题目」第 ${i + 1} 条缺少数字 id，排期无法对上；现有数据未动`)
+    }
+    problemIds.add(p.id)
+  }
+  for (let i = 0; i < data.reviews.length; i++) {
+    const r = data.reviews[i]
+    if (!problemIds.has(r.problemId)) {
+      throw new Error(`「排期」第 ${i + 1} 条指向不存在的题目 ${r.problemId}，现有数据未动`)
+    }
+    // 到期日解析不了，这条排期永远不会进今日队列，等于静默丢失
+    if (Number.isNaN(new Date(r.dueDate).getTime())) {
+      throw new Error(`「排期」第 ${i + 1} 条的到期日不是合法日期，现有数据未动`)
+    }
+  }
+  const reviewIds = new Set(data.reviews.map((r) => r.id))
+  for (const table of ['attempts', 'attributions']) {
+    const rows = data[table]
+    if (!Array.isArray(rows)) continue
+    const key = table === 'attempts' ? 'reviewId' : 'problemId'
+    const valid = table === 'attempts' ? reviewIds : problemIds
+    for (let i = 0; i < rows.length; i++) {
+      const ref = rows[i][key]
+      // 允许空引用（例如手工整理的错因），但填了就必须指得到
+      if (ref !== undefined && ref !== null && !valid.has(ref)) {
+        throw new Error(
+          `「${TABLE_LABELS[table] || table}」第 ${i + 1} 条的 ${key} ${ref} 找不到对应记录，现有数据未动`
+        )
+      }
+    }
+  }
+
   return { archive, counts, total }
 }
 

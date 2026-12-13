@@ -1,5 +1,5 @@
 import { db } from './db.js'
-import { addDays, buildDailyQueue, DEFAULT_DAILY_LIMIT, endOfDay, REVEAL_STAGE_INDEX, startOfDay, STAGES, STALE_AFTER_DAYS, nextDueDate } from './schedule.js'
+import { addDays, buildDailyQueue, DEFAULT_DAILY_LIMIT, endOfDay, MAX_INTERVAL, REVEAL_STAGE_INDEX, startOfDay, STAGES, STALE_AFTER_DAYS, nextDueDate } from './schedule.js'
 import { bandOf, calcMastery, masteryNow, recentAccuracy } from './mastery.js'
 import { anchorKeyOf, buildGap, buildSnapshot, buildTrace, dedupeKeyOf, stageLabel, stepLabel, traceFromAnswer } from './guardrails.js'
 
@@ -74,7 +74,9 @@ export async function loadTodayQueue({ limit = DEFAULT_DAILY_LIMIT, today = new 
 
 /**
  * 提交一次作答：记作答、结掉本条排期、按规则生成下一条。
- * 走到最后一档并答对，视为掌握，不再排期。
+ * 走到最后一档并答对，视为掌握，改排一道低频保持复查（MAX_INTERVAL 天后），不再逐档升。
+ * 掌握只是"以后考得少了"，不是"从此不考"——屏幕上还在按时间衰减的数字，
+ * 队列里必须有对应的事可做，否则地图与周报在催一件做不了的事。
  *
  * revealed=true：学生点过"看答案"。见过答案之后"做对了"说明不了什么，
  * 所以恒定记成未掌握，按第 3 档（7 天）重排——不退回明天，也不当场判掌握。
@@ -130,11 +132,29 @@ export async function submitAnswer({ reviewId, correct, duration = 0, revealed =
         result: null,
         createdAt: toISO(now)
       })
+    } else {
+      // 掌握不是终点，是"低频保持"。原先走满四档就不再生排期，
+      // 但地图与周报照样按时间衰减：于是知识点在地图上转黄转红、周报喊"重点巩固"，
+      // 今日队列里却永远没有这道题，学生看到提醒也无处可做。
+      // 每 MAX_INTERVAL（30 天）复查一次：到期就出现在队列里，答对续期，答错退回第 3 档。
+      await db.reviews.add({
+        problemId: review.problemId,
+        dueDate: toISO(addDays(startOfDay(now), MAX_INTERVAL)),
+        stage: STAGES.length - 1,
+        status: 'pending',
+        result: null,
+        createdAt: toISO(now),
+        kind: 'maintenance'
+      })
     }
 
     const problem = await db.problems.get(review.problemId)
     if (mastered && problem) {
       await db.problems.update(problem.id, { status: 'mastered' })
+    } else if (problem?.status === 'mastered') {
+      // 保持复查答错（或欠太久被重置）时，题目要回到"在学"，
+      // 否则它带着 mastered 标记继续出现在队列里，状态自相矛盾
+      await db.problems.update(problem.id, { status: 'active' })
     }
 
     // 过程护栏：结果已经记在 attempts 里，这里只补"怎么走到这一步"的过程与缺口，
@@ -308,7 +328,10 @@ export async function confirmAttribution({
     await db.problems.update(problemId, { status: 'active', knowledgePointId: kpId })
 
     // 只看还没做的排期：题目若已走完四档（mastered）又被重新确认，
-    // 必须重新排第一档，否则会留下一道 active 却永远不再出现在队列里的题
+    // 必须重新排第一档，否则会留下一道 active 却永远不再出现在队列里的题。
+    // 现在掌握的题会挂着一条 30 天保持复查，那种也要被拉回第一档——
+    // 光有"待做"不够，档位也得重来，不然一个月后才考，等于没重学
+    const wasMastered = problem.status === 'mastered'
     const pendingReview = await db.reviews
       .where('problemId')
       .equals(problemId)
@@ -323,6 +346,12 @@ export async function confirmAttribution({
         status: 'pending',
         result: null,
         createdAt: toISO(now)
+      })
+    } else if (wasMastered) {
+      await db.reviews.update(pendingReview.id, {
+        stage: 0,
+        dueDate: toISO(firstDue),
+        kind: null
       })
     }
 

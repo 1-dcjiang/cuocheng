@@ -50,15 +50,19 @@ test('分档阈值按 0.4 与 0.7', () => {
   assert.equal(bandOf(BANDS.solid), 'solid')
 })
 
-test('满分状态也会掉档：R=C=1 放置 14 天应离开"已掌握"', () => {
+test('满分状态在最长一档（14 天）内不掉档，放一个月才转黄，两个月转红', () => {
   const kp = { masteryParts: { recent: 1, completion: 1 }, masteryAt: '2026-12-02T00:00:00' }
   assert.equal(bandOf(masteryNow(kp, new Date('2026-12-02T00:00:00'))), 'solid')
 
-  const afterTwoWeeks = masteryNow(kp, new Date('2026-12-16T00:00:00'))
-  assert.ok(afterTwoWeeks < 0.55, `14 天应回落到 0.5 附近，实际 ${afterTwoWeeks}`)
-  assert.notEqual(bandOf(afterTwoWeeks), 'solid', '一个复习周期没碰就不该还是"已掌握"')
+  // 认真按排期做的人，在第 14 天到期那一刻仍应是"已掌握"——
+  // 早先 τ=14 时这里只有 0.49，地图在催一件还没到期的复习
+  const atDue = masteryNow(kp, new Date('2026-12-16T00:00:00'))
+  assert.ok(atDue >= BANDS.solid, `14 天应仍 ≥${BANDS.solid}，实际 ${atDue}`)
 
   const afterMonth = masteryNow(kp, new Date('2027-01-01T00:00:00'))
-  assert.equal(bandOf(afterMonth), 'weak', `30 天应转薄弱，实际 ${afterMonth}`)
-  assert.ok(afterMonth < afterTwoWeeks)
+  assert.equal(bandOf(afterMonth), 'consolidating', `30 天应转"待巩固"，实际 ${afterMonth}`)
+
+  const afterTwoMonths = masteryNow(kp, new Date('2027-01-31T00:00:00'))
+  assert.equal(bandOf(afterTwoMonths), 'weak', `60 天应转"薄弱"，实际 ${afterTwoMonths}`)
+  assert.ok(afterTwoMonths < afterMonth)
 })
