@@ -67,6 +67,7 @@
 <script setup>
 import { ref, computed, onMounted } from 'vue'
 import { downloadArchive, importArchive, readArchive, clearAll, TABLE_LABELS } from '../../lib/exporter.js'
+import { ensureMaintenanceSchedules } from '../../lib/review-service.js'
 import {
   getApiKey, setApiKey, validateEndpoint,
   getEndpoint, setEndpoint,
@@ -142,6 +143,9 @@ async function confirmImport() {
   importing.value = true
   try {
     const res = await importArchive(pendingImport.value.file, { parsed: pendingImport.value.parsed })
+    // 老档案里 status === 'mastered' 的题可能没有任何待做排期（那时还不排保持复查），
+    // 导入后立刻补上，别等下次打开应用才进队列
+    await ensureMaintenanceSchedules().catch(() => 0)
     message.value = res.imagesKept
       ? `导入成功，已覆盖原有数据，并认回 ${res.imagesKept} 道题的原图`
       : '导入成功，已覆盖原有数据'

@@ -6,6 +6,7 @@ import ProfilePage from './pages/profile/ProfilePage.vue'
 import WeeklyPage from './pages/weekly/WeeklyPage.vue' 
 import MapPage from './pages/map/MapPage.vue'
 import { pruneExpired } from './lib/guardrail-service'
+import { ensureMaintenanceSchedules } from './lib/review-service'
 import { cleanupExportCache } from './lib/save-file'
 import { installAiBridge } from './lib/ai-context'
 
@@ -24,6 +25,9 @@ const current = computed(() => tabs.find((t) => t.key === active.value))
 // 同时挂 window.cuocheng 桥：这是给 AI 用的前端，AI 必须能直接读到学生状态，而不是去抠界面
 onMounted(() => {
   pruneExpired().catch(() => {})
+  // 老版本（≤ v0.1.4）走满四档就不再排期，升上来会留下一批"已掌握却永不再考"的题，
+  // 这里开机补一条保持复查；已有待做排期的题会被跳过，重复执行没有副作用
+  ensureMaintenanceSchedules().catch(() => {})
   // 导出档案上次没删干净（App 被杀时定时器不跑），开机顺手扫一遍
   cleanupExportCache().catch(() => {})
   try {

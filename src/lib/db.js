@@ -1,7 +1,7 @@
 import Dexie from 'dexie'
 
 /**
- * 六张表，全部存在设备本地。字段与技术文档表 4 保持一致。
+ * 七张表，全部存在设备本地。字段与技术文档表 4 保持一致。
  * 注意：API Key 不进这张库，见 ai.js。
  */
 export const SCHEMA_VERSION = 2

@@ -3,6 +3,9 @@
   "private": true,
   "version": "0.1.5",
   "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
   "description": "错程 · 面向初中生的 AI 错题复习教练（纯前端 BYOK）",
   "scripts": {
     "dev": "vite",
