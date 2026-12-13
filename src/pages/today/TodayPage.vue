@@ -1,7 +1,8 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { countPendingConfirm, ensureTodayProgress, listPendingProblems, loadTodayQueue, markAnsweredToday, submitAnswer } from '../../lib/review-service'
 import { dueLabel } from '../../lib/schedule'
+import { objectUrlOf, revokeObjectUrl } from '../../lib/image'
 import { seedDemo } from './seed'
 import DetailPage from '../detail/DetailPage.vue'
 
@@ -17,6 +18,8 @@ const detailId = ref(null)
 const detailReadonly = ref(false)
 const toast = ref('')
 const revealed = ref({})
+// 题面原图的 objectURL，按 reviewId 存；刷新与卸载都要回收，否则一直占内存
+const imageUrls = ref({})
 // 点过"看答案"的卡片：答案已经露给你了，这道题就不能再自证"做对了"
 const peeked = ref({})
 const busy = ref(false)
@@ -42,6 +45,7 @@ async function refresh({ silent = false } = {}) {
     const res = await loadTodayQueue()
     items.value = res.items
     meta.value = res
+    rebuildImageUrls(res.items)
     // 进度存在本地，跨刷新保持；分母是"今天一共要做的"，不是剩下几道
     const p = await ensureTodayProgress(res.items.length)
     startTotal.value = p.total
@@ -56,6 +60,22 @@ async function refresh({ silent = false } = {}) {
 }
 
 onMounted(refresh)
+
+/** 换一批卡就先把上一批的 objectURL 全放掉，再按当前队列重建 */
+function rebuildImageUrls(list) {
+  for (const url of Object.values(imageUrls.value)) revokeObjectUrl(url)
+  const next = {}
+  for (const it of list || []) {
+    const url = objectUrlOf(it.problem?.image)
+    if (url) next[it.reviewId] = url
+  }
+  imageUrls.value = next
+}
+
+onBeforeUnmount(() => {
+  for (const url of Object.values(imageUrls.value)) revokeObjectUrl(url)
+  imageUrls.value = {}
+})
 
 /**
  * 下次什么时候见：按服务端返回的真实到期日算，不要写死"明天"。
@@ -196,6 +216,13 @@ function openProblem(item) {
           <span v-if="item.overdue" class="tag warn">逾期</span>
           <span class="stage">第 {{ item.stage + 1 }} 档</span>
         </div>
+        <img
+          v-if="imageUrls[item.reviewId]"
+          :src="imageUrls[item.reviewId]"
+          class="q-img"
+          alt="题目原图"
+          @click="openProblem(item)"
+        />
         <p class="stem">{{ item.problem.stem }}</p>
         <p class="kp">{{ item.kpName }}<span v-if="item.problem.studentAnswer"> · 我当时填：{{ item.problem.studentAnswer }}</span></p>
 
@@ -343,6 +370,17 @@ function openProblem(item) {
   margin: 12px 0 6px;
   font-size: 15px;
   line-height: 1.7;
+}
+/* 录题时拍的题面：文字识别可能漏条件，原图始终是准的 */
+.q-img {
+  display: block;
+  width: 100%;
+  max-height: 260px;
+  object-fit: contain;
+  margin-top: 10px;
+  border-radius: 10px;
+  background: #f4f6f9;
+  cursor: zoom-in;
 }
 .kp {
   margin: 0;

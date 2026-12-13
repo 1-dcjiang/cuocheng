@@ -28,7 +28,7 @@
 
       <div class="pf-row">
         <button class="pf-btn pf-btn-primary" @click="onExport">导出档案</button>
-        <span class="pf-tip">导出文件不含 API Key</span>
+        <span class="pf-tip">导出文件不含 API Key，也不含题目原图</span>
       </div>
 
       <div class="pf-row">
@@ -105,7 +105,7 @@ async function onExport() {
     const how = await downloadArchive()
     message.value =
       how === 'canceled'
-        ? '已取消导出（文件还在缓存里，可以再导一次）'
+        ? '已取消导出'
         : how === 'shared'
           ? '档案已生成，请在系统分享面板里选「保存到文件」'
           : '导出成功，请查看下载文件夹'

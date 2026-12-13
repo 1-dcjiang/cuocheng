@@ -4,7 +4,7 @@
 
 所以这里没有"题库"，只有"今天该做的那几道题"。
 
-> 当前状态：今日复习（队列 → 作答 → 四档排期）与错因确认已跑通，可载入示例数据自测；录题、薄弱点地图、档案仍是占位页，等各自 owner 接上。
+> 当前状态：录题（拍照/粘贴 → 识题 → 错因确认 → 入库）、今日复习（队列 → 作答 → 四档排期 + 掌握后月度保持复查）、薄弱点地图、周报（含 PDF）、档案（BYOK 配置、导入导出）都已跑通，可载入示例数据自测。Capacitor 壳与 Android 出包补丁已就位，真机验收待做（本仓库不含 `android/` 目录）。
 
 ## 要解决的问题
 
@@ -23,7 +23,7 @@
 - 学段学科：初中数学，七上至八上代数
 - 四个模块：有理数与运算、一元一次方程（组）、整式乘法与因式分解、一次函数
 - 试点年级：初二，期末复习场景
-- 载体：Web 应用，后续用 Capacitor 打包 Android；PWA 作为免安装入口
+- 载体：Web 应用 + Capacitor 7 打包 Android；PWA 作为免安装入口
 - 本期不做：几何与统计概率、手写体识别、逐版本教材适配、云端同步、班级看板
 
 新增需求一律进赛后列表，不在本期插队。
@@ -33,7 +33,8 @@
 - **Vue 3 + Vite** 单页应用，移动端优先
 - **数据全在设备本地**：IndexedDB（Dexie 封装），没有后端、没有账号体系
 - **AI 走 BYOK**：用户填自己的 API Key 与服务商端点，请求由设备直连服务商
-- **打包**：Capacitor 输出 Android 安装包（依赖尚未接入，见"下一步"）
+- **打包**：Capacitor 输出 Android 安装包。`android/` 不进仓库（含二进制资产），由 `npx cap add android` 再生，原生补丁见 `docs/android-patch/`
+- **App 内 AI 走原生 HTTP**：WebView 里浏览器 `fetch` 受同源限制，智谱等服务的预检不放行，识题会直接失败；`src/lib/native-http.js` 在 Capacitor 环境把这次请求交给 CapacitorHttp，浏览器环境保持原生 fetch
 - **周报**：本地生成并导出 PDF
 
 选型标准只有一个：队友能在一周内接手，不产生额外学习成本。
@@ -46,7 +47,7 @@
 
 | 场景 | 实际发出什么 | 代码位置 |
 | --- | --- | --- |
-| 识题 | 题目照片（压缩后的 JPEG） | `ai.js#recognizeProblem` → `CapturePage` |
+| 识题 | 题目照片（压缩后的 JPEG） | `ai.js#identify`，调用方 `CapturePage#runIdentify` |
 | 卡点解释 | 知识点名 + 证据（复习轮次、答错次数、最近一次的错因）+ 最多 3 道最近答错题的题干原文 | `ai.js#explainStruggle`，调用方 `DetailPage#askAi` |
 
 两点必须说清楚，否则口径是虚的：
@@ -74,26 +75,41 @@ cuocheng/
 ├── index.html
 ├── package.json
 ├── vite.config.js
-├── test/                  # 领域函数与服务层测试
+├── capacitor.config.json
+├── test/                  # 服务层测试（node --test，fake-indexeddb）
+├── tests/                 # 纯函数 / 工具函数测试（node --test，自建断言与垫片）
+├── scripts/
+│   ├── run-all.mjs            # npm test 的两套测试入口
+│   └── patch-android-manifest.mjs  # 给再生的 android/ 打上权限与 manifest 补丁
+├── docs/android-patch/    # MainActivity 模板、AndroidManifest 说明与出包步骤
 └── src/
     ├── main.js            # 入口
-    ├── App.vue            # 页面壳与四个入口
+    ├── App.vue            # 页面壳、路由与启动清理（过期轨迹、导出缓存）
     ├── styles.css         # 基础样式
     ├── lib/
-    │   ├── db.js          # 六张表、schema 版本
-    │   ├── schedule.js    # 四档排期与每日队列
-    │   ├── mastery.js     # 掌握度公式、分档与按当前时间重算
+    │   ├── db.js          # 七张表、schema 版本
+    │   ├── schedule.js    # 四档排期、每日队列与到期文案（dueLabel）
+    │   ├── mastery.js     # 掌握度公式、衰减、分档与按当前时间重算
     │   ├── attribute.js   # 五类错因与归一化
     │   ├── guardrails.js  # 过程护栏：轨迹 / 缺口 / 阶段快照的纯函数
     │   ├── guardrail-service.js  # 过程护栏读写（事务、TTL、去重）
     │   ├── struggle.js    # 卡点识别：同一处磨了几轮、错几次
     │   ├── struggle-service.js   # 卡点的数据装配（四张表拼证据）
+    │   ├── weekly.js      # 周报聚合（完成率、薄弱点、卡点评述口径）
     │   ├── ai-context.js  # 给 AI 读的上下文包与 window.cuocheng 桥
-    │   ├── review-service.js  # 今日队列、作答提交、错因确认、今日进度
+    │   ├── review-service.js  # 今日队列、作答提交、错因确认、保持复查、今日进度
+    │   ├── image.js       # 图片压缩、裁剪、Blob ↔ objectURL
+    │   ├── save-file.js   # 导出落盘（Web 下载 / 原生分享）与缓存清扫
+    │   ├── exporter.js    # 档案导入导出：七表打包、导入校验、图片回填
+    │   ├── native-http.js # Capacitor 环境下把 AI 请求交给 CapacitorHttp
     │   └── ai.js          # BYOK 客户端（识题 / 归因 / 卡点解释 / 周报）
     └── pages/
         ├── today/         # 今日复习与示例数据
-        └── detail/        # 错题详情 / 错因确认抽屉
+        ├── capture/       # 拍照/粘贴录题、识题结果确认
+        ├── detail/        # 错题详情 / 错因确认抽屉 / 原图
+        ├── map/           # 薄弱点地图（按掌握阶段上色）
+        ├── weekly/        # 周报与 PDF 导出
+        └── profile/       # BYOK 配置、每日上限、导入导出、清空
 ```
 
 `src/lib/` 是纯函数区，不 import 任何 UI，必须可单独测试。排期和掌握度这两块出错不会报错，只会安静地把学生带偏。
@@ -141,6 +157,15 @@ cuocheng/
 
 给 AI 的包里放的是证据与边界，不是结论：掌握度、排期仍由本地确定性公式算；`policy` 明确写了"AI 不参与打分""反复 ≥4 轮先讲透再出新题""有未消解缺口先让学生自己说清"。题干原话默认不带，需要时由调用方按 `problemId` 自行取。
 
+## 掌握度与排期怎么配合
+
+掌握度是一个会随时间退回的数值，不是一次考满分就永久作数：
+
+- `mastery = 0.6 × 近况 + 0.2 × 完成度 + 0.2 × 衰减`，衰减项 `0.8·e^(-t/35)+0.2`（τ = 35 天）。取 35 而不是更短，是为了和最后一档 14 天的间隔对齐：按排期老老实实复习的学生，下次到期前不会莫名从"扎实"掉成"巩固中"。
+- 分档 `BANDS`：`≥ 0.7` 扎实、`≥ 0.4` 巩固中、其余薄弱；这三个阈值只在这一处定义，地图、周报、详情页都从 `bandOf` 取，不各写一份。
+- 四档答对升档、答错退档；**走满第四档（14 天）算掌握，但不是"再也不考"**：会留一条 30 天的保持复查（`kind: 'maintenance'`），到期重新出现在今日队列。保持复查答错，状态退回 `active` 并回到第三档，避免"地图上写着薄弱、今日队列里却永远没有这道题"。
+- 掌握后若又确认了错因（学生自己说这题还是不会），那条保持复查会被拉回第一档、次日到期，不再按 30 天等。
+
 ## 本地跑起来
 
 ```bash
@@ -154,11 +179,11 @@ npm run dev
 
 ## 下一步（按优先级）
 
-1. 接 Capacitor，先出一个能装到真机的 Android 包
-2. 录题 → 识题 → 归因确认 → 入库 全链路
-3. 今日复习队列与作答记录
-4. 薄弱点地图（先用列表加颜色）
-5. 本地 JSON 导出与导入
+1. 真机验收整条链路：拍照权限、文件选择器（API 26 以下）、识题成功、导出落盘与分享、PDF 分页
+2. 出包收敛：`npx cap add android` → 跑 `scripts/patch-android-manifest.mjs` → 生成签名 Keystore，把 debug 包换成 release 包
+3. 识题改成"人工可改"的两段式：AI 只出草稿，题干/答案必须人确认后才能入库（现在已确认，但边界提示可以更清楚）
+4. 周报的平行题前后测：把"提分验证"从指标定义落成能填的数据
+5. 看答案后的复习间隔是否与答错一致（现固定 7 天），留作产品实验，不阻塞收尾
 
 ## 约定
 
