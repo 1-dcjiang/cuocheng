@@ -36,6 +36,7 @@ export const TRACE_STEPS = [
   { key: 'promoted', label: '升档' },
   { key: 'demoted', label: '退档' },
   { key: 'mastered', label: '走满四档' },
+  { key: 'maintained', label: '保持复查' },
   { key: 'attributed', label: '确认错因' }
 ]
 
@@ -276,12 +277,15 @@ export function traceFromAnswer({
   revealed = false,
   stale = false,
   mastered = false,
+  maintenance = false,
   prevStageIndex = 0,
   stageIndex = 0
 } = {}) {
   const steps = []
+  // 保持复查答对是"续期"，不是又一次"走满四档"——
+  // 每 30 天都记一条 mastered，时间线会变成一串重复的里程碑
   if (revealed) steps.push('revealed')
-  else if (correct) steps.push(mastered ? 'mastered' : 'promoted')
+  else if (correct) steps.push(maintenance ? 'maintained' : mastered ? 'mastered' : 'promoted')
   else steps.push('wrong')
   if (stale) steps.push('stale')
   if (!revealed && !correct && stageIndex < prevStageIndex) steps.push('demoted')

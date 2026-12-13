@@ -1,6 +1,6 @@
 import { db } from './db.js'
 import { addDays, buildDailyQueue, DEFAULT_DAILY_LIMIT, endOfDay, MAX_INTERVAL, REVEAL_STAGE_INDEX, startOfDay, STAGES, STALE_AFTER_DAYS, nextDueDate } from './schedule.js'
-import { bandOf, calcMastery, masteryNow, recentAccuracy } from './mastery.js'
+import { bandOf, calcMastery, masteryNow, recentAccuracy, stageProgressOf } from './mastery.js'
 import { anchorKeyOf, buildGap, buildSnapshot, buildTrace, dedupeKeyOf, stageLabel, stepLabel, traceFromAnswer } from './guardrails.js'
 
 const toISO = (d) => new Date(d).toISOString()
@@ -58,6 +58,7 @@ export async function loadTodayQueue({ limit = DEFAULT_DAILY_LIMIT, today = new 
         reviewId: r.id,
         dueDate: r.dueDate,
         stage: r.stage,
+        kind: r.kind ?? null,
         overdue: new Date(r.dueDate) < startOfDay(today),
         problem: p,
         kpName: kp?.name || '未标注知识点',
@@ -103,9 +104,12 @@ export async function submitAnswer({ reviewId, correct, duration = 0, revealed =
       result: revealed ? 'revealed' : isCorrect ? 'correct' : 'wrong'
     })
 
-    // 欠太久（>14 天）说明已经忘了，不按原档位继续，回到第一档重排
+    // 欠太久（>14 天）说明已经忘了，不按原档位继续，回到第一档重排。
+    // 保持复查例外：它本身就是 30 天一次，晚到两周做对了不该被判成"忘了重学"，
+    // 晚到才做错的话，下面的答错分支自然会把档位退下来
+    const isMaintenance = review.kind === 'maintenance'
     const overdueDays = Math.round((startOfDay(now) - startOfDay(review.dueDate)) / 86400000)
-    const stale = overdueDays > STALE_AFTER_DAYS
+    const stale = !isMaintenance && overdueDays > STALE_AFTER_DAYS
     let stageIndex
     let dueDate
     if (revealed) {
@@ -165,6 +169,7 @@ export async function submitAnswer({ reviewId, correct, duration = 0, revealed =
       revealed: !!revealed,
       stale,
       mastered,
+      maintenance: isMaintenance && isCorrect,
       prevStageIndex,
       stageIndex
     })
@@ -193,15 +198,27 @@ export async function submitAnswer({ reviewId, correct, duration = 0, revealed =
       const kp = await db.knowledgePoints.get(problem.knowledgePointId)
       if (kp) {
         const stats = await loadKnowledgePointStats(kp.id, now)
+        // 走过第几档要算进掌握度：不然新题第 1 档答对一次就是满分，
+        // 地图上写着"已掌握"，而按规则走满四档才算掌握
+        const stageProgress = stageProgressOf(prevStageIndex)
+        // 下一道排期还有几天到：到期前不扣分。保持复查 30 天的窗口里，
+        // 第 16 天就转黄、队列里却没题，学生只会看到一个做不了的提醒
+        const graceDays = Math.max(
+          0,
+          Math.round((startOfDay(dueDate) - startOfDay(now)) / 86400000)
+        )
         const parts = {
           recent: recentAccuracy(stats.attempts),
-          completion: stats.totalReviews > 0 ? stats.doneReviews / stats.totalReviews : 0
+          completion: stats.totalReviews > 0 ? stats.doneReviews / stats.totalReviews : 0,
+          stageProgress,
+          graceDays
         }
-        // 刚复习完，距上次复习为 0，衰减项取满；R 与 C 存下来，
+        // 刚复习完，距上次复习为 0，衰减项取满；R、C、p 与宽限期存下来，
         // 读的时候用 masteryNow() 按当前时间重算衰减，避免存下来的数字"永不老化"
         mastery = calcMastery({
           recentAccuracy: parts.recent,
           completionRate: parts.completion,
+          stageProgress,
           daysSinceReview: 0
         })
         // 写之前先按"此刻"取一次旧档位：库里的 mastery 是不含衰减的旧值，
@@ -353,6 +370,21 @@ export async function confirmAttribution({
         dueDate: toISO(firstDue),
         kind: null
       })
+      // 学生自己说"这题我还是不会"：掌握度里的档位与宽限期也得一起退回，
+      // 否则地图上还挂着"已掌握 + 30 天后才复查"的旧口径
+      if (kpId != null) {
+        const kp = await db.knowledgePoints.get(kpId)
+        if (kp?.masteryParts) {
+          await db.knowledgePoints.update(kpId, {
+            masteryParts: {
+              ...kp.masteryParts,
+              stageProgress: stageProgressOf(0),
+              graceDays: STAGES[0]
+            },
+            masteryAt: toISO(now)
+          })
+        }
+      }
     }
 
     // 确认错因本身就是一次学习动作：记一条轨迹，并把"错因没确认"的缺口收掉。
@@ -378,8 +410,43 @@ export async function confirmAttribution({
   })
 }
 
-export async function countPendingConfirm() {
-  return db.problems.filter((p) => p.status === 'pending_confirm').count()
+/**
+ * 给"已掌握但没有待做排期"的题补一条保持复查。
+ *
+ * v0.1.4 及以前走满四档就不再生成排期，从那个版本升上来、或导入那时导出的档案，
+ * 会留下一批 status === 'mastered' 却永远不进队列的题——地图照样按时间转黄，
+ * 学生却无事可做。这里不区分来源，缺就补，补过了就是幂等的（有待做排期就跳过）。
+ *
+ * @returns {Promise<number>} 补了几条
+ */
+export async function ensureMaintenanceSchedules(today = new Date()) {
+  return db.transaction('rw', db.problems, db.reviews, async () => {
+    const mastered = await db.problems.where('status').equals('mastered').toArray()
+    if (!mastered.length) return 0
+    let added = 0
+    for (const p of mastered) {
+      const pending = await db.reviews
+        .where('problemId')
+        .equals(p.id)
+        .filter((r) => r.status !== 'done')
+        .count()
+      if (pending) continue
+      await db.reviews.add({
+        problemId: p.id,
+        dueDate: toISO(addDays(startOfDay(today), MAX_INTERVAL)),
+        stage: STAGES.length - 1,
+        status: 'pending',
+        result: null,
+        createdAt: toISO(today),
+        kind: 'maintenance'
+      })
+      added++
+    }
+    return added
+  })
+}
+
+export async function countPendingConfirm() {  return db.problems.filter((p) => p.status === 'pending_confirm').count()
 }
 
 /** 待确认错因的题目列表（按创建先后），用于逐道确认 */

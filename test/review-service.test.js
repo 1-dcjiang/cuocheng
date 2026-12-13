@@ -2,7 +2,7 @@ import 'fake-indexeddb/auto'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { db } from '../src/lib/db.js'
-import { confirmAttribution, ensureTodayProgress, loadTodayQueue, markAnsweredToday, submitAnswer } from '../src/lib/review-service.js'
+import { confirmAttribution, ensureMaintenanceSchedules, ensureTodayProgress, loadTodayQueue, markAnsweredToday, submitAnswer } from '../src/lib/review-service.js'
 import { addDays, startOfDay } from '../src/lib/schedule.js'
 
 const toISO = (d) => new Date(d).toISOString()
@@ -140,7 +140,7 @@ test('逾期超过 14 天：答对也不升档，从第一档重排', async () =
   assert.equal(next.stage, 1)
 })
 
-test('完成率只统计已到期的排期，不被未来排期拉低', async () => {
+test('完成率只统计已到期的排期；第 1 档答对不算"已掌握"', async () => {
   const { reviewId, kpId } = await makeProblem()
 
   await submitAnswer({ reviewId, correct: true })
@@ -148,7 +148,11 @@ test('完成率只统计已到期的排期，不被未来排期拉低', async ()
   const kp = await db.knowledgePoints.get(kpId)
   // 到期 1 条、已完成 1 条；刚生成的未来排期不进分母
   assert.equal(kp.masteryParts.completion, 1)
-  assert.ok(kp.mastery > 0.95, '全对且按时完成，掌握度应接近满分')
+  // 档位进度也算进掌握度：第 1 档答对一次满分只有 0.55，
+  // 否则新题做对一次地图就标"已掌握"，和"走满四档才算掌握"自相矛盾
+  assert.equal(kp.masteryParts.stageProgress, 0.25)
+  assert.ok(Math.abs(kp.mastery - 0.55) < 1e-9, `第 1 档应为 0.55，实际 ${kp.mastery}`)
+  assert.ok(kp.masteryParts.graceDays >= 1, '存下距下次到期的天数，到期前不扣分')
 })
 
 test('今日进度跨刷新保持，分母不因完成而缩水', async () => {
@@ -287,6 +291,52 @@ test('保持复查答错：退回第三档并取消 mastered 标记', async () =
   const next = await db.reviews.where('problemId').equals(problemId).filter((x) => x.status === 'pending').first()
   assert.equal(next.stage, 2)
   assert.equal(dayDiff(next.dueDate, TODAY()), 8)
+})
+
+test('保持复查逾期 20 天做对：按续期处理，不判"忘了重学"', async () => {
+  const { problemId } = await makeProblem({ status: 'pending_confirm' })
+  await db.problems.update(problemId, { status: 'mastered' })
+  const keepId = await db.reviews.add({
+    problemId,
+    dueDate: toISO(addDays(TODAY(), -20)),
+    stage: 3,
+    status: 'pending',
+    result: null,
+    kind: 'maintenance'
+  })
+
+  const r = await submitAnswer({ reviewId: keepId, correct: true })
+  assert.equal(r.stale, false, '保持复查间隔本来就是 30 天，晚到不等于忘了')
+  assert.equal(r.mastered, true)
+  assert.equal((await db.problems.get(problemId)).status, 'mastered')
+
+  const next = await db.reviews.where('problemId').equals(problemId).filter((x) => x.status === 'pending').first()
+  assert.equal(next.kind, 'maintenance')
+  assert.equal(dayDiff(next.dueDate, TODAY()), 30)
+
+  // 轨迹记的是"保持复查"，不是又走满一次四档
+  const steps = await db.traces.where('anchorKey').equals(`problem:${problemId}`).toArray()
+  assert.ok(steps.some((t) => t.step === 'maintained'), '应留一条保持复查轨迹')
+  assert.ok(!steps.some((t) => t.step === 'mastered'), '续期不该重复记"走满四档"')
+})
+
+test('存量迁移：已掌握但没有待做排期的题，启动时补一条保持复查（幂等）', async () => {
+  // 模拟 v0.1.4 留下来的数据：status = mastered，四档已做完，没有任何 pending
+  const { problemId } = await makeProblem()
+  const old = await db.reviews.where('problemId').equals(problemId).first()
+  await db.reviews.update(old.id, { status: 'done', result: 'correct' })
+  await db.problems.update(problemId, { status: 'mastered' })
+
+  const added = await ensureMaintenanceSchedules()
+  assert.ok(added >= 1)
+
+  const keep = await db.reviews.where('problemId').equals(problemId).filter((x) => x.status === 'pending').first()
+  assert.ok(keep, '补出来的排期必须真的存在')
+  assert.equal(keep.kind, 'maintenance')
+  assert.equal(keep.stage, 3)
+  assert.equal(dayDiff(keep.dueDate, TODAY()), 30)
+
+  assert.equal(await ensureMaintenanceSchedules(), 0, '已有待做排期就不再补')
 })
 
 test('确认不存在的题目：抛错，不写任何东西', async () => {

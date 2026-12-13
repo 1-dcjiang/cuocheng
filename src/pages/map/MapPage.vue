@@ -74,12 +74,19 @@ const active = ref(null)
 
 onMounted(async () => {
   const rows = await db.knowledgePoints.toArray()
+  // "已掌握"是题目层面的事实（走满四档），不是掌握度数字的别名：
+  // 3 档答对一次也到 0.7 以上，那时还该叫"扎实"，不该叫"已掌握"
+  const problems = await db.problems.toArray()
+  const masteredKp = new Set(
+    problems.filter((p) => p.status === 'mastered' && p.knowledgePointId != null).map((p) => p.knowledgePointId)
+  )
   // 地图随时打开，颜色必须按"此刻"重算衰减；库里存的是上次作答时的数字
   const now = new Date()
   points.value = rows.map((kp) => ({
     ...kp,
     mastery: masteryNow(kp, now),
-    reviewed: isReviewed(kp)
+    reviewed: isReviewed(kp),
+    mastered: masteredKp.has(kp.id)
   }))
 })
 
@@ -108,7 +115,7 @@ function labelOf(kp) {
   const band = bandOf(kp.mastery ?? 0)
   if (band === 'weak') return '薄弱'
   if (band === 'consolidating') return '待巩固'
-  return '已掌握'
+  return kp.mastered ? '已掌握' : '扎实'
 }
 
 // 复习新鲜度：[3天前复习过] / [还没复习过]

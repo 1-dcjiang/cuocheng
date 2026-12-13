@@ -17,6 +17,7 @@ export const STRUGGLE_THRESHOLDS = {
   wrong: 2,
   revealed: 1,
   demotions: 1,
+  // 轮数门槛必须伴随"翻过车"，见 struggleOf：四档走完本来就是 4 轮
   rounds: 4,
   wrongStreak: 2
 }
@@ -79,13 +80,17 @@ export function struggleOf({ knowledgePointId = null, name = '', attempts = [], 
   if (demotions >= STRUGGLE_THRESHOLDS.demotions) evidence.push(`排期退档 ${demotions} 次`)
   if (stale > 0) evidence.push(`有 ${stale} 次是放太久忘了`)
   if (wrongStreak >= STRUGGLE_THRESHOLDS.wrongStreak) evidence.push(`连续答错 ${wrongStreak} 次`)
-  if (rounds >= STRUGGLE_THRESHOLDS.rounds) evidence.push(`共复习 ${rounds} 轮`)
+
+  // 轮数本身不说明"磨"：一道题走完四档正好 4 轮，全是答对也会凑够门槛，
+  // 于是周报对着一个已经掌握的点说"先讲透、别加新题"。轮数只在伴随翻车时才作数
+  const stumbled = wrong > 0 || revealed > 0 || demotions > 0 || stale > 0
+  if (rounds >= STRUGGLE_THRESHOLDS.rounds && stumbled) evidence.push(`共复习 ${rounds} 轮`)
 
   const needsRounds =
     wrong >= STRUGGLE_THRESHOLDS.wrong ||
     revealed >= STRUGGLE_THRESHOLDS.revealed ||
     demotions >= STRUGGLE_THRESHOLDS.demotions ||
-    rounds >= STRUGGLE_THRESHOLDS.rounds ||
+    (rounds >= STRUGGLE_THRESHOLDS.rounds && stumbled) ||
     wrongStreak >= STRUGGLE_THRESHOLDS.wrongStreak
 
   // 排序分：错和看答案最费劲，退档次之，轮数与跨度作为长期证据
