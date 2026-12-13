@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import { countPendingConfirm, ensureTodayProgress, listPendingProblems, loadTodayQueue, markAnsweredToday, submitAnswer } from '../../lib/review-service'
-import { startOfDay } from '../../lib/schedule'
+import { dueLabel } from '../../lib/schedule'
 import { seedDemo } from './seed'
 import DetailPage from '../detail/DetailPage.vue'
 
@@ -60,15 +60,9 @@ onMounted(refresh)
 /**
  * 下次什么时候见：按服务端返回的真实到期日算，不要写死"明天"。
  * 排期是"档位 + 答错再顺延一天"——第 1 档答错其实是 2 天后，第 4 档答错是 8 天后。
+ * 换算是纯函数，放 schedule.js 里，有单测兜着文案。
  */
-function whenNext(iso) {
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return '下次'
-  const days = Math.round((startOfDay(d) - startOfDay(new Date())) / 86400000)
-  if (days <= 0) return '今天'
-  if (days === 1) return '明天'
-  return `${days} 天后`
-}
+const whenNext = dueLabel
 
 async function answer(item, correct) {
   if (busy.value) return

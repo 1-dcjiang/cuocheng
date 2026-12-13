@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { buildDailyQueue, nextDueDate, nextStageIndex } from '../src/lib/schedule.js'
+import { buildDailyQueue, dueLabel, nextDueDate, nextStageIndex } from '../src/lib/schedule.js'
 
 const BASE = new Date('2026-12-02T00:00:00')
 const day = (offset) => {
@@ -77,4 +77,19 @@ test('答对按档位排期，答错在档位基础上顺延一天', () => {
   const down = nextDueDate({ stageIndex: 1, correct: false, from: day(0) })
   assert.equal(down.stageIndex, 0)
   assert.equal(diffDays(down.dueDate, day(0)), 2)
+})
+
+test('"下次什么时候见"跟着真实到期日走，不写死明天', () => {
+  // 第 1 档答错 → 2 天后，不能提示"明天"
+  const due = nextDueDate({ stageIndex: 0, correct: false, from: day(0) }).dueDate
+  assert.equal(dueLabel(due, day(0)), '2 天后')
+  assert.equal(dueLabel(day(0), day(0)), '今天')
+  assert.equal(dueLabel(day(-2), day(0)), '今天', '逾期也说"今天"，别出现"-2 天后"')
+  assert.equal(dueLabel(day(1), day(0)), '明天')
+  assert.equal(dueLabel(day(14), day(0)), '14 天后')
+  assert.equal(dueLabel('not-a-date', day(0)), '下次', '脏数据不能渲染成 NaN 天后')
+  // 跨零点按自然日算：23:50 与次日 00:10 是两天
+  const late = new Date('2026-12-02T23:50:00')
+  const early = new Date('2026-12-03T00:10:00')
+  assert.equal(dueLabel(early, late), '明天')
 })

@@ -39,6 +39,7 @@
       <div v-if="pendingImport" class="pf-confirm">
         <p class="pf-confirm-title">即将导入 {{ pendingSummary }}</p>
         <p class="pf-warn">导入会覆盖本机现有全部数据（题目、错因、排期、作答与过程记录），无法撤销。</p>
+        <p class="pf-warn">档案里不含题目图片：换设备导入时，本机原有的题目原图会一并消失。同一台机器「导出后再导入」会自动按题目认回原图。</p>
         <div class="pf-row">
           <button class="pf-btn pf-btn-primary" :disabled="importing" @click="confirmImport">确认导入</button>
           <button class="pf-btn" :disabled="importing" @click="pendingImport = null">取消</button>
@@ -140,8 +141,10 @@ async function confirmImport() {
   if (!pendingImport.value || importing.value) return
   importing.value = true
   try {
-    await importArchive(pendingImport.value.file, { parsed: pendingImport.value.parsed })
-    message.value = '导入成功，已覆盖原有数据'
+    const res = await importArchive(pendingImport.value.file, { parsed: pendingImport.value.parsed })
+    message.value = res.imagesKept
+      ? `导入成功，已覆盖原有数据，并认回 ${res.imagesKept} 道题的原图`
+      : '导入成功，已覆盖原有数据'
     pendingImport.value = null
   } catch (e) {
     message.value = '导入失败：' + e.message

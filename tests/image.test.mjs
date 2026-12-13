@@ -5,6 +5,7 @@ import {
   JPEG_QUALITY,
   computeTargetSize,
   clampCropRect,
+  cropFromViewport,
   scaleRect,
   dataUrlToBlob,
   imageFromClipboard
@@ -72,6 +73,50 @@ test('clampCropRect：完全在图外 / 过小 / 非法 → null', () => {
 test('scaleRect：显示坐标换算到原始坐标', () => {
   const r = scaleRect({ x: 10, y: 20, w: 30, h: 40 }, 2, 2)
   assert.deepEqual(r, { x: 20, y: 40, w: 60, h: 80 })
+})
+
+test('cropFromViewport：整框选 = 整张原图', () => {
+  const r = cropFromViewport(
+    { x: 0, y: 0, w: 300, h: 200 },
+    { width: 300, height: 200 },
+    null,
+    3000,
+    2000
+  )
+  assert.deepEqual(r, { x: 0, y: 0, w: 3000, h: 2000 })
+})
+
+test('cropFromViewport：二次裁剪以上一次的 crop 为基准，不套整张原图', () => {
+  // 原图 1000x1000；上次裁到 (200,300,400,400)，预览显示 200x200
+  const base = { x: 200, y: 300, w: 400, h: 400 }
+  // 在预览里选正中间的 100x100 方块
+  const r = cropFromViewport(
+    { x: 50, y: 50, w: 100, h: 100 },
+    { width: 200, height: 200 },
+    base,
+    1000,
+    1000
+  )
+  // 应落在原图 (300,400) 起的 200x200，而不是 (250,250)
+  assert.deepEqual(r, { x: 300, y: 400, w: 200, h: 200 })
+})
+
+test('cropFromViewport：超出边界被裁齐，过小或非法 → null', () => {
+  const r = cropFromViewport(
+    { x: -50, y: -50, w: 150, h: 150 },
+    { width: 100, height: 100 },
+    null,
+    500,
+    500
+  )
+  // 从左边框外拖到预览正中：左边被夹到 0，右边界落到 50% 处
+  assert.deepEqual(r, { x: 0, y: 0, w: 500, h: 500 })
+
+  // 显示上 1px 的框在原图只占 5px，低于 16px 最小边 → 视为误触
+  assert.equal(cropFromViewport({ x: 0, y: 0, w: 1, h: 1 }, { width: 100, height: 100 }, null, 500, 500), null)
+  assert.equal(cropFromViewport(null, { width: 100, height: 100 }, null, 500, 500), null)
+  assert.equal(cropFromViewport({ x: 0, y: 0, w: 10, h: 10 }, { width: 0, height: 100 }, null, 500, 500), null)
+  assert.equal(cropFromViewport({ x: 0, y: 0, w: NaN, h: 10 }, { width: 100, height: 100 }, null, 500, 500), null)
 })
 
 test('dataUrlToBlob：base64 JPEG 头还原为 Blob', async () => {
