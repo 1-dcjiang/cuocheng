@@ -111,6 +111,30 @@ export function cropFromViewport(rect, viewport, base, sourceWidth, sourceHeight
 }
 
 /**
+ * Blob → objectURL，给页面显示题目原图用。
+ * 只建不回收会一直占着内存，调用方必须在换卡/卸载时 revokeObjectUrl。
+ * @param {Blob} blob
+ * @returns {string} 不可用时返回空串（页面按"没有图"处理）
+ */
+export function objectUrlOf(blob) {
+  if (!blob || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') return ''
+  try {
+    return URL.createObjectURL(blob)
+  } catch {
+    return ''
+  }
+}
+
+export function revokeObjectUrl(url) {
+  if (!url || typeof URL === 'undefined' || typeof URL.revokeObjectURL !== 'function') return
+  try {
+    URL.revokeObjectURL(url)
+  } catch {
+    /* 已释放过就忽略 */
+  }
+}
+
+/**
  * dataURL → Blob。Node 与浏览器通用（atob/Blob 两侧都有）。
  * @param {string} dataUrl
  * @returns {Blob}

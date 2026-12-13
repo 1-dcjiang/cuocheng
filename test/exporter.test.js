@@ -82,12 +82,13 @@ test('导入：合法档案覆盖七张表，旧 traces 不会残留', async () 
     schemaVersion: 2,
     data: {
       problems: [{ id: 1, stem: '新题干', status: 'active' }],
+      reviews: [{ id: 1, problemId: 1, dueDate: toISO(new Date()), stage: 0, status: 'pending' }],
       knowledgePoints: [{ id: 1, name: '去括号', module: '测试' }],
       traces: []
     }
   })
   const parsed = await readArchive(null, { text: incoming })
-  assert.equal(parsed.total, 2)
+  assert.equal(parsed.total, 3)
   assert.deepEqual(parsed.counts.problems, 1)
 
   await importArchive(null, { parsed })
@@ -96,6 +97,33 @@ test('导入：合法档案覆盖七张表，旧 traces 不会残留', async () 
   assert.equal((await db.problems.get(1)).stem, '新题干')
   assert.equal(await db.traces.count(), 0, '旧库里的 traces 必须一起被清掉')
   assert.equal(await db.attempts.count(), 0)
+})
+
+test('导入：只给部分表的档案被拒绝（否则会把其余表静默清空）', async () => {
+  await seed()
+  const onlyProblems = JSON.stringify({ schemaVersion: 2, data: { problems: [{ id: 1, stem: 'x' }] } })
+  await assert.rejects(() => readArchive(null, { text: onlyProblems }), /缺少「排期」/)
+  assert.equal(await db.problems.count(), 1, '现有数据一点没动')
+})
+
+test('导入：排期指向不存在的题 / 日期不合法，整包拒绝', async () => {
+  const orphan = JSON.stringify({
+    schemaVersion: 2,
+    data: {
+      problems: [{ id: 1, stem: 'x' }],
+      reviews: [{ id: 1, problemId: 9, dueDate: toISO(new Date()), stage: 0, status: 'pending' }]
+    }
+  })
+  await assert.rejects(() => readArchive(null, { text: orphan }), /指向不存在的题目 9/)
+
+  const badDate = JSON.stringify({
+    schemaVersion: 2,
+    data: {
+      problems: [{ id: 1, stem: 'x' }],
+      reviews: [{ id: 1, problemId: 1, dueDate: '不是日期', stage: 0, status: 'pending' }]
+    }
+  })
+  await assert.rejects(() => readArchive(null, { text: badDate }), /不是合法日期/)
 })
 
 test('导入：写入中途失败要整体回滚，不能留下半截数据', async () => {

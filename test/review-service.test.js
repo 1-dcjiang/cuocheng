@@ -225,7 +225,7 @@ test('确认时既不给 id 也不给名字：题目保持未标注，不乱建�
   assert.equal(await db.knowledgePoints.count(), before)
 })
 
-test('第三档答对只是排到 14 天档，第四档答对才算掌握；掌握后再次确认错因重新排第一档', async () => {
+test('第四档答对算掌握，并留一道 30 天保持复查；重新确认错因把它拉回第一档', async () => {
   const { problemId, kpId } = await makeProblem()
   const nextPending = () =>
     db.reviews.where('problemId').equals(problemId).filter((x) => x.status === 'pending').first()
@@ -243,15 +243,50 @@ test('第三档答对只是排到 14 天档，第四档答对才算掌握；掌�
   const last = await submitAnswer({ reviewId: third.id, correct: true })
   assert.equal(last.mastered, true)
   assert.equal((await db.problems.get(problemId)).status, 'mastered')
-  assert.equal(await db.reviews.where('problemId').equals(problemId).filter((x) => x.status === 'pending').count(), 0)
 
-  // 已掌握的题又被重新确认错因：不能留下一道 active 却永远不再出现的题
+  // 掌握不是终点：屏幕上的掌握度会随时间衰减，队列里就必须留一件对应的事可做
+  const keep = await nextPending()
+  assert.ok(keep, '掌握后应有一条低频保持复查')
+  assert.equal(keep.kind, 'maintenance')
+  assert.equal(dayDiff(keep.dueDate, TODAY()), 30)
+
+  // 已掌握的题又被重新确认错因：不能只留一条 30 天后的复查，要重新从第一档开始
   await confirmAttribution({ problemId, causes: [{ type: 'calc', label: '运算失误', reason: '' }], knowledgePointId: kpId })
 
   assert.equal((await db.problems.get(problemId)).status, 'active')
   const again = await nextPending()
   assert.ok(again, '重新确认后必须有一条待做排期')
   assert.equal(again.stage, 0)
+  assert.equal(dayDiff(again.dueDate, TODAY()), 1)
+  assert.notEqual(again.kind, 'maintenance')
+  assert.equal(
+    await db.reviews.where('problemId').equals(problemId).filter((x) => x.status === 'pending').count(),
+    1,
+    '不能既留复查又排第一档'
+  )
+})
+
+test('保持复查答错：退回第三档并取消 mastered 标记', async () => {
+  // pending_confirm 状态的题不会有别的排期，正好只留这一条保持复查
+  const { problemId } = await makeProblem({ status: 'pending_confirm' })
+  const due = addDays(TODAY(), -1)
+  await db.problems.update(problemId, { status: 'mastered' })
+  const keepId = await db.reviews.add({
+    problemId,
+    dueDate: toISO(due),
+    stage: 3,
+    status: 'pending',
+    result: null,
+    kind: 'maintenance'
+  })
+
+  await submitAnswer({ reviewId: keepId, correct: false })
+
+  const problem = await db.problems.get(problemId)
+  assert.equal(problem.status, 'active', '答错就该回到在学状态')
+  const next = await db.reviews.where('problemId').equals(problemId).filter((x) => x.status === 'pending').first()
+  assert.equal(next.stage, 2)
+  assert.equal(dayDiff(next.dueDate, TODAY()), 8)
 })
 
 test('确认不存在的题目：抛错，不写任何东西', async () => {
@@ -276,6 +311,20 @@ test('看答案后提交：记成没掌握，排到七天后，不在当天或�
   const next = await db.reviews.where('problemId').equals(problemId).filter((x) => x.status === 'pending').first()
   assert.equal(next.stage, 2, '按第三档（7 天）重排')
   assert.equal(dayDiff(next.dueDate, TODAY()), 7)
+
+  // 和"直接答错"对比：同为没做出来，看答案的间隔必须更长——
+  // 答案已经露过，隔两天再考一次说明不了记住没记住
+  const wrongOne = await makeProblem({ stage: 0 })
+  await submitAnswer({ reviewId: wrongOne.reviewId, correct: false })
+  const wrongNext = await db.reviews
+    .where('problemId')
+    .equals(wrongOne.problemId)
+    .filter((x) => x.status === 'pending')
+    .first()
+  assert.ok(
+    dayDiff(next.dueDate, TODAY()) > dayDiff(wrongNext.dueDate, TODAY()),
+    `看答案 ${dayDiff(next.dueDate, TODAY())} 天应长于答错 ${dayDiff(wrongNext.dueDate, TODAY())} 天`
+  )
 
   const attempt = await db.attempts.where('reviewId').equals(reviewId).first()
   assert.equal(attempt.correct, false, '看过答案的作答不能算对')

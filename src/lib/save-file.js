@@ -62,6 +62,22 @@ async function sweepCache(Filesystem, Directory, keep) {
 }
 
 /**
+ * 启动时清一次导出缓存。
+ * 延迟删除靠 setTimeout，App 被切后台杀掉或系统休眠时定时器不会执行，
+ * 于是那份含全部错题记录的档案就一直躺在缓存目录里。
+ * 冷启动时扫一遍最稳：此时没有任何正在进行的分享，删了不会误伤。
+ */
+export async function cleanupExportCache() {
+  if (!isNativeApp()) return
+  try {
+    const { Filesystem, Directory } = await import('@capacitor/filesystem')
+    await sweepCache(Filesystem, Directory, '')
+  } catch {
+    // 插件没 sync 进来或目录还不存在，忽略
+  }
+}
+
+/**
  * @param {Blob} blob
  * @param {string} filename
  * @returns {Promise<'downloaded'|'shared'|'canceled'>}
