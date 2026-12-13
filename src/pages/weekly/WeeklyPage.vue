@@ -42,7 +42,7 @@
 
     <section class="wk-card">
       <h3>📌 薄弱知识点</h3>
-      <p v-if="report && !report.weakPoints.length" class="wk-empty">暂无，继续保持！</p>
+      <p v-if="report && !report.weakPoints.length" class="wk-empty">{{ report.unreviewedCount ? '暂无已复习的薄弱点，另有 ' + report.unreviewedCount + ' 个知识点还没开始复习。' : '暂无，继续保持！' }}</p>
       <div v-for="p in (report ? report.weakPoints : [])" :key="p.name" class="wk-point">
         <span class="wk-dot" :style="{ background: dotColor(p.mastery) }"></span>
         <span class="wk-point-name">{{ p.name }}</span>
