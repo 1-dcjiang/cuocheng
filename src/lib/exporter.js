@@ -149,20 +149,46 @@ export async function readArchive(file, opts = {}) {
 /**
  * 导入档案（覆盖式）。先校验，再在一个事务里清旧表、写新表。
  * Dexie 的 rw 事务中途抛错会整体回滚，所以清空与写入不会只成功一半。
+ *
+ * 图片不随档案走（Blob 进 JSON 会让文件膨胀几十倍，现在的选择是导出时剔除）。
+ * 但"导出→清空→再导入"这一趟如果连原图都丢了，等于导入把本机图库顺手删了。
+ * 所以清表前先把本机的 id→(题干, 图片) 记下来，导入时按 id **且题干一致** 认回：
+ * 同一台机器往返能完整保图；跨设备万一路径 id 撞车，题干不同就不会错挂，
+ * 宁可不配图也不把 A 题的截图挂到 B 题上。
  */
 export async function importArchive(file, opts = {}) {
   const { archive, counts } = opts.parsed || (await readArchive(file, opts))
   const { data } = archive
 
+  let imagesKept = 0
+
   await db.transaction('rw', ARCHIVE_TABLES.map((t) => db[t]), async () => {
+    const localImages = new Map()
+    for (const p of await db.problems.toArray()) {
+      if (p.image) localImages.set(p.id, { stem: p.stem, image: p.image })
+    }
+
     for (const table of ARCHIVE_TABLES) await db[table].clear()
+
     for (const table of ARCHIVE_TABLES) {
       const rows = data[table]
-      if (Array.isArray(rows) && rows.length) await db[table].bulkAdd(rows)
+      if (!Array.isArray(rows) || !rows.length) continue
+      if (table !== 'problems') {
+        await db[table].bulkAdd(rows)
+        continue
+      }
+      const restored = rows.map((row) => {
+        if (row.image) return row
+        const hit = localImages.get(row.id)
+        if (!hit || hit.stem !== row.stem) return row
+        imagesKept++
+        return { ...row, image: hit.image }
+      })
+      await db.problems.bulkAdd(restored)
     }
   })
 
-  return { ok: true, counts }
+  return { ok: true, counts, imagesKept }
 }
 
 /**

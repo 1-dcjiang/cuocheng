@@ -39,6 +39,29 @@ function downloadViaAnchor(blob, filename) {
 }
 
 /**
+ * 缓存的寿命：分享面板关闭后接收方还要读文件，立刻删会让对方拿到空文件，
+ * 所以延后两分钟。App 若中途被杀，下次导出时再按前缀清扫。
+ */
+const CACHE_TTL_MS = 2 * 60 * 1000
+
+/** 只清理本模块自己写的导出文件，别碰缓存目录里别人的东西 */
+const CACHE_PREFIX = 'cuocheng-'
+
+async function sweepCache(Filesystem, Directory, keep) {
+  try {
+    const { files } = await Filesystem.readdir({ path: '', directory: Directory.Cache })
+    for (const f of files || []) {
+      const name = f.name || f
+      if (name !== keep && name.startsWith(CACHE_PREFIX)) {
+        await Filesystem.deleteFile({ path: name, directory: Directory.Cache })
+      }
+    }
+  } catch {
+    // 清理失败不影响导出本身
+  }
+}
+
+/**
  * @param {Blob} blob
  * @param {string} filename
  * @returns {Promise<'downloaded'|'shared'|'canceled'>}
@@ -60,6 +83,15 @@ export async function saveBlob(blob, filename) {
     directory: Directory.Cache,
     recursive: true
   })
+
+  // 缓存目录里留着一份完整档案（含全部错题与作答）本身就是隐私残留，共享设备上尤甚
+  await sweepCache(Filesystem, Directory, filename)
+  const removeLater = () => {
+    setTimeout(() => {
+      Filesystem.deleteFile({ path: filename, directory: Directory.Cache }).catch(() => {})
+    }, CACHE_TTL_MS)
+  }
+
   try {
     // 用 files 而不是 url：url 在某些接收方只当"链接文本"，文件根本不会带过去
     await Share.share({
@@ -68,9 +100,13 @@ export async function saveBlob(blob, filename) {
       dialogTitle: '保存文件'
     })
   } catch (e) {
-    // 用户在分享面板点了取消，不算导出失败
-    if (/cancel/i.test(String(e?.message || ''))) return 'canceled'
+    // 用户在分享面板点了取消，不算导出失败；文件同样不该留在缓存里
+    if (/cancel/i.test(String(e?.message || ''))) {
+      removeLater()
+      return 'canceled'
+    }
     throw e
   }
+  removeLater()
   return 'shared'
 }

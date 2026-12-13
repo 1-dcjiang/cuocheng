@@ -1,6 +1,6 @@
 # Android 打包补丁：Manifest 加固（去 DUMP 权限、关备份）
 
-对应静态检查（cuocheng v0.1.5 debug APK）提出的两点。**这两条都改不了 JS 侧，只能在 `android/` 原生工程里改**——该目录不在仓库内，所以补丁以脚本形式提供。
+对应 APK 静态检查提出的两点。**这两条都改不了 JS 侧，只能在 `android/` 原生工程里改**——该目录不在仓库内，所以补丁以脚本形式提供。
 
 ## 最快路径
 
@@ -10,7 +10,7 @@ npm run android:patch-manifest        # 改 android/app/src/main/AndroidManifest
 npm run android:patch-manifest:check  # 复核；不合规退出码 1，可挂进出包流程
 ```
 
-脚本幂等，重复跑不会重复改；改动前会把原 manifest 备份成 `AndroidManifest.xml.bak`。下面是它具体做什么、以及想手改时怎么改。
+脚本幂等，重复跑不会重复改；改动前把原 manifest 备份到 `android/.manifest-backup/AndroidManifest.xml`（不在 `src/main/` 里，不会混进源码目录；已有备份时保留最早那份，不覆盖）。下面是它具体做什么、以及想手改时怎么改。
 
 ## 1. 去掉 `android.permission.DUMP`
 
@@ -36,7 +36,7 @@ grep -n "DUMP" app/build/outputs/logs/manifest-merger-debug-report.txt
 
 ### 预期保留的权限
 
-只留这三条（INTERNET 来自 Capacitor，CAMERA 是我们自己加的通话/拍照权限）：
+只留这三条（INTERNET 来自 Capacitor，CAMERA 是录题拍照自己加的）：
 
 ```xml
 <uses-permission android:name="android.permission.INTERNET" />
@@ -103,4 +103,30 @@ aapt2 dump xmltree app-debug.apk --file AndroidManifest.xml | grep -i allowbacku
 ## 与代码侧的关系
 
 - 关掉备份只是"数据不外流"这一半；**Key 仍以明文存在 WebView 的 localStorage 里**，拿到 root 或调试权限的设备依然能读。要再进一步，得把 Key 挪到原生 KeyStore（需要新写一个 Capacitor 插件，属独立任务）。
-- 导出档案/PDF 走的是 `Filesystem` + `Share`（见 `src/lib/save-file.js`），文件写在 `Directory.Cache`，不进备份范围，这一点不受本次改动影响。
+- 导出档案/PDF 走的是 `Filesystem` + `Share`（见 `src/lib/save-file.js`），文件写在 `Directory.Cache`，不进备份范围；分享出去后延迟删除，下次导出时再顺手清掉遗留的同类文件，避免整份错题记录长期躺在缓存里。
+
+## 附录：`MainActivity.java` 不要再接管 WebChromeClient
+
+早期补丁为了给拍照授权，覆盖了 WebView 的 `WebChromeClient`，有两个硬伤：
+
+1. `WebView#getWebChromeClient()` 是 **API 26** 才有的方法，而 Capacitor 7 的 `minSdkVersion` 是 23，API 23–25 的设备一进 `onCreate` 就 `NoSuchMethodError`，启动即崩；
+2. 用 `new WebChromeClient()` 顶替，会让 Capacitor 自带的 alert/confirm、`onShowFileChooser`（相册选图）、控制台日志、定位授权提示全部失效。
+
+查 `@capacitor/android` 7 源码可知，`com.getcapacitor.BridgeWebChromeClient#onPermissionRequest` 已经为 `VIDEO_CAPTURE` 走运行时 `CAMERA` 权限申请，授予后 grant。**所以正确做法是零接管**——`docs/android-patch/MainActivity.java` 现在就是 `npx cap add android` 的原样模板。
+
+只有将来某个 Capacitor 版本真的不处理 `onPermissionRequest` 时才需要补，且必须**继承**它、而不是换掉它：
+
+```java
+// 仅示意，当前不需要
+@Override
+public void onPermissionRequest(final PermissionRequest request) {
+    // 只放行自家 WebView 的相机请求，别对任意 origin 一律 grant
+    if (!request.getOrigin().toString().startsWith("https://localhost")) {
+        request.deny();
+        return;
+    }
+    super.onPermissionRequest(request);
+}
+```
+
+改完务必在真机验一次：录题页点「拍照」应弹系统权限框，授权后能取到画面；同时确认相册选图、`alert/confirm` 仍正常。

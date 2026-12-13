@@ -50,9 +50,15 @@ test('分档阈值按 0.4 与 0.7', () => {
   assert.equal(bandOf(BANDS.solid), 'solid')
 })
 
-test('存下来的掌握度会随放置时间回落，不会一直停在旧数字', () => {
+test('满分状态也会掉档：R=C=1 放置 14 天应离开"已掌握"', () => {
   const kp = { masteryParts: { recent: 1, completion: 1 }, masteryAt: '2026-12-02T00:00:00' }
-  const sameDay = masteryNow(kp, new Date('2026-12-02T00:00:00'))
+  assert.equal(bandOf(masteryNow(kp, new Date('2026-12-02T00:00:00'))), 'solid')
+
+  const afterTwoWeeks = masteryNow(kp, new Date('2026-12-16T00:00:00'))
+  assert.ok(afterTwoWeeks < 0.55, `14 天应回落到 0.5 附近，实际 ${afterTwoWeeks}`)
+  assert.notEqual(bandOf(afterTwoWeeks), 'solid', '一个复习周期没碰就不该还是"已掌握"')
+
   const afterMonth = masteryNow(kp, new Date('2027-01-01T00:00:00'))
-  assert.ok(afterMonth < sameDay, `afterMonth=${afterMonth} should be < sameDay=${sameDay}`)
+  assert.equal(bandOf(afterMonth), 'weak', `30 天应转薄弱，实际 ${afterMonth}`)
+  assert.ok(afterMonth < afterTwoWeeks)
 })

@@ -18,12 +18,12 @@
         class="mp-point"
         @click="openDetail(kp)"
       >
-        <span class="mp-dot" :style="{ background: colorOf(kp.mastery) }"></span>
+        <span class="mp-dot" :style="{ background: colorOf(kp) }"></span>
         <div class="mp-info">
           <span class="mp-name">{{ kp.name }}</span>
           <span class="mp-fresh" v-if="freshText(kp)">{{ freshText(kp) }}</span>
         </div>
-        <span class="mp-tag" :style="{ color: colorOf(kp.mastery) }">{{ labelOf(kp.mastery) }}</span>
+        <span class="mp-tag" :style="{ color: colorOf(kp) }">{{ labelOf(kp) }}</span>
       </div>
     </section>
 
@@ -66,7 +66,7 @@
 <script setup>
 import { ref, onMounted, computed } from 'vue'
 import { db } from '../../lib/db.js'
-import { bandOf, masteryNow } from '../../lib/mastery.js'
+import { bandOf, isReviewed, masteryNow } from '../../lib/mastery.js'
 import { causeLabel } from '../../lib/attribute.js'
 
 const points = ref([])
@@ -76,7 +76,11 @@ onMounted(async () => {
   const rows = await db.knowledgePoints.toArray()
   // 地图随时打开，颜色必须按"此刻"重算衰减；库里存的是上次作答时的数字
   const now = new Date()
-  points.value = rows.map((kp) => ({ ...kp, mastery: masteryNow(kp, now) }))
+  points.value = rows.map((kp) => ({
+    ...kp,
+    mastery: masteryNow(kp, now),
+    reviewed: isReviewed(kp)
+  }))
 })
 
 const modules = computed(() => {
@@ -89,15 +93,19 @@ const modules = computed(() => {
   return Object.keys(groups).map((name) => ({ name, points: groups[name] }))
 })
 
-function colorOf(mastery) {
-  const band = bandOf(mastery ?? 0)
+// 没复习过的点单列一档灰色：masteryNow 给的是 0.5 的冷启动占位值，
+// 按它染成"待巩固"等于骗人——它只是还没开始
+function colorOf(kp) {
+  if (!kp.reviewed) return '#95a5a6'
+  const band = bandOf(kp.mastery ?? 0)
   if (band === 'weak') return '#e74c3c'
   if (band === 'consolidating') return '#f39c12'
   return '#27ae60'
 }
 
-function labelOf(mastery) {
-  const band = bandOf(mastery ?? 0)
+function labelOf(kp) {
+  if (!kp.reviewed) return '未复习'
+  const band = bandOf(kp.mastery ?? 0)
   if (band === 'weak') return '薄弱'
   if (band === 'consolidating') return '待巩固'
   return '已掌握'
@@ -153,7 +161,7 @@ async function openDetail(kp) {
 
   active.value = {
     name: kp.name,
-    label: labelOf(kp.mastery),
+    label: labelOf(kp),
     problems,
     causeStats,
     topCause: causeStats[0] || null

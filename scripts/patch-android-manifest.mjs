@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 给 `npx cap add android` 生成的工程套"manifset 加固"补丁。
+ * 给 `npx cap add android` 生成的工程套"manifest 加固"补丁。
  *
  * 为什么要脚本：这些改动落在 <application> 的属性上，不是"往 </manifest> 前追加两行"能做的；
  * 手改容易漏、也容易在下次重新 cap add 之后被覆盖。跑一次脚本即可，幂等。
@@ -22,6 +22,11 @@ import { join, dirname, resolve } from 'node:path'
 const args = process.argv.slice(2)
 const checkOnly = args.includes('--check')
 const rootArg = args.indexOf('--root')
+// 缺值时必须自己报错：resolve(undefined) 会抛 TypeError 的裸栈，脚本使用者看不出哪儿错了
+if (rootArg >= 0 && (args[rootArg + 1] === undefined || args[rootArg + 1].startsWith('--'))) {
+  console.error('✗ --root 后面缺少目录，例如 --root ./android')
+  process.exit(1)
+}
 const androidRoot = resolve(rootArg >= 0 ? args[rootArg + 1] : 'android')
 
 const manifestPath = join(androidRoot, 'app', 'src', 'main', 'AndroidManifest.xml')
@@ -125,7 +130,14 @@ if (checkOnly) {
 }
 
 if (text !== readFileSync(manifestPath, 'utf8')) {
-  copyFileSync(manifestPath, manifestPath + '.bak')
+  // 备份放在 android/ 根下的点目录：落在 src/main/ 会进 git 状态，
+  // 而且重复跑会被"加固后"的版本覆盖，等于把原始 backup 弄丢
+  const backupDir = join(androidRoot, '.manifest-backup')
+  const backupPath = join(backupDir, 'AndroidManifest.xml')
+  if (!existsSync(backupPath)) {
+    mkdirSync(backupDir, { recursive: true })
+    copyFileSync(manifestPath, backupPath)
+  }
   writeFileSync(manifestPath, text)
 }
 if (rulesMissing) {
@@ -134,5 +146,5 @@ if (rulesMissing) {
 }
 
 console.log('✓ 已加固：\n  - ' + changes.join('\n  - '))
-console.log(`  manifest: ${manifestPath}（原文件备份为 .bak）`)
+console.log(`  manifest: ${manifestPath}（原始版本备份在 android/.manifest-backup/，已有备份则不覆盖）`)
 console.log('  下一步：./gradlew app:processDebugMainManifest 之后用 aapt2 dump 复核')

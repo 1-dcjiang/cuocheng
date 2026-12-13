@@ -164,6 +164,15 @@ export async function requestJSON({ prompt, image, model, fetchImpl, timeoutMs, 
     throw makeError(ERR.INVALID_KEY, '未配置 API Key：请先在档案页或录题页引导中填写 Key 与端点')
   }
   const endpoint = getEndpoint()
+  // 端点不只在"保存时"校验：localStorage 可能被旧版本、手改或迁移脚本写脏，
+  // 真发请求前再卡一次，免得把 Bearer Key 明文 POST 到 http 或拼错的域名上
+  const endpointCheck = validateEndpoint(endpoint)
+  if (!endpointCheck.ok) {
+    throw makeError(
+      ERR.NETWORK,
+      `端点配置不合法：${endpointCheck.message}。请到「档案」页重新填写端点`
+    )
+  }
   // App 内走原生 HTTP（绕开 WebView 跨域限制），浏览器走原生 fetch；见 native-http.js
   const doFetch = fetchImpl || getRuntimeFetch()
   if (typeof doFetch !== 'function') {
@@ -192,59 +201,91 @@ export async function requestJSON({ prompt, image, model, fetchImpl, timeoutMs, 
   for (let attempt = 1; attempt <= attempts; attempt++) {
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), limit)
-    let res
     try {
-      res = await doFetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
-        body,
-        signal: controller.signal,
-        // 原生通道不认 signal，靠这个数值设连接/读取超时（见 native-http.js）
-        timeoutMs: limit
-      })
+      return await attemptOnce({ doFetch, endpoint, apiKey, body, limit, controller, validate })
     } catch (e) {
-      const timedOut = controller.signal.aborted || e?.name === 'TimeoutError'
-      lastErr = timedOut
-        ? makeError(ERR.TIMEOUT, `请求超过 ${Math.round(limit / 1000)} 秒未响应`)
-        : makeError(ERR.NETWORK, '网络请求失败：请检查网络连接或服务商端点')
-      lastErr.cause = e
-      if (attempt < attempts) { await sleep(delay); continue }
-      break
+      lastErr = e
+      if (!e.retryable || attempt === attempts) break
+      await sleep(delay)
     } finally {
+      // 计时器要覆盖到"响应体读完"为止：只护住请求头的话，
+      // 服务端发完头就不再吐字（尤其浏览器下的长响应），页面会一直停在"识别中..."
       clearTimeout(timer)
     }
-
-    if (!res.ok) {
-      let text = ''
-      try { text = await res.text() } catch { /* 忽略读体失败 */ }
-      const c = classifyStatus(res.status, text)
-      lastErr = makeError(c.code, c.message, { status: res.status })
-      if (!c.retryable) break
-      if (attempt < attempts) { await sleep(delay); continue }
-      break
-    }
-
-    let obj
-    try {
-      const data = await res.json()
-      let text = data?.choices?.[0]?.message?.content
-      if (Array.isArray(text)) text = text.map((p) => (typeof p === 'string' ? p : p?.text || '')).join('')
-      if (typeof text !== 'string' || !text.trim()) {
-        throw makeError(ERR.BAD_JSON, '模型未返回内容')
-      }
-      obj = parseJSON(text)
-      if (validate && !validate(obj)) {
-        throw makeError(ERR.BAD_JSON, '模型返回缺少必要字段（可能图片模糊无法识别）')
-      }
-    } catch (e) {
-      lastErr = e?.code ? e : makeError(ERR.BAD_JSON, '模型未返回合法 JSON')
-      if (attempt < attempts) { await sleep(delay); continue }
-      break
-    }
-    return obj
   }
   lastErr.attempts = attempts
   throw lastErr
+}
+
+/**
+ * 一次完整尝试：发请求 → 判状态码 → 读完响应体 → 解析 JSON → 可选校验。
+ * 全程共用同一个 AbortController，所以超时能打断任何一段；
+ * 抛出的错误一律带 retryable，重试策略由调用方统一决定。
+ */
+async function attemptOnce({ doFetch, endpoint, apiKey, body, limit, controller, validate }) {
+  const seconds = Math.round(limit / 1000)
+  const timeoutError = () =>
+    makeError(ERR.TIMEOUT, `请求超过 ${seconds} 秒未完成（连接、传输或等待模型回复超时）`, {
+      retryable: true
+    })
+
+  let res
+  try {
+    res = await doFetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+      body,
+      signal: controller.signal,
+      // 原生通道不认 signal，靠这个数值设连接/读取超时（见 native-http.js）
+      timeoutMs: limit
+    })
+  } catch (e) {
+    if (controller.signal.aborted || e?.name === 'TimeoutError') throw timeoutError()
+    throw makeError(ERR.NETWORK, '网络请求失败：请检查网络连接或服务商端点', {
+      retryable: true,
+      cause: e
+    })
+  }
+
+  if (!res.ok) {
+    let text = ''
+    try {
+      text = await res.text()
+    } catch {
+      if (controller.signal.aborted) throw timeoutError()
+    }
+    const c = classifyStatus(res.status, text)
+    throw makeError(c.code, c.message, { status: res.status, retryable: c.retryable })
+  }
+
+  let data
+  try {
+    data = await res.json()
+  } catch (e) {
+    if (controller.signal.aborted || e?.name === 'AbortError') throw timeoutError()
+    throw makeError(ERR.BAD_JSON, '模型返回内容读取失败（响应体不完整）', {
+      retryable: true,
+      cause: e
+    })
+  }
+
+  let text = data?.choices?.[0]?.message?.content
+  if (Array.isArray(text)) text = text.map((p) => (typeof p === 'string' ? p : p?.text || '')).join('')
+  if (typeof text !== 'string' || !text.trim()) {
+    throw makeError(ERR.BAD_JSON, '模型未返回内容', { retryable: true })
+  }
+  let obj
+  try {
+    obj = parseJSON(text)
+  } catch (e) {
+    throw makeError(ERR.BAD_JSON, e?.message || '模型未返回合法 JSON', { retryable: true, cause: e })
+  }
+  if (validate && !validate(obj)) {
+    throw makeError(ERR.BAD_JSON, '模型返回缺少必要字段（可能图片模糊无法识别）', {
+      retryable: true
+    })
+  }
+  return obj
 }
 
 /**

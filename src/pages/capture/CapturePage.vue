@@ -21,7 +21,7 @@ import {
   ERR,
   MODULES
 } from '../../lib/ai.js'
-import { compressImage, clampCropRect, imageFromClipboard } from '../../lib/image.js'
+import { compressImage, cropFromViewport, imageFromClipboard } from '../../lib/image.js'
 import { saveProblem, PROBLEM_TYPES } from './store.js'
 
 const emit = defineEmits(['saved'])
@@ -232,24 +232,11 @@ async function applyCrop() {
   if (!r.width || !r.height) return
   // 当前显示的图可能已经被裁过一次：框选坐标要换算成"这张图对应的原图区域"里的相对位置，
   // 再用原图 + 绝对坐标去裁。直接按 originalFile 的原图尺寸换算，第二次裁剪必然裁错地方。
-  const base = preview.value.crop || {
-    x: 0,
-    y: 0,
-    w: preview.value.sourceWidth,
-    h: preview.value.sourceHeight
-  }
-  const clamp01 = (v) => Math.min(Math.max(v, 0), 1)
-  const fx0 = clamp01(cropRect.value.x / r.width)
-  const fy0 = clamp01(cropRect.value.y / r.height)
-  const fx1 = clamp01((cropRect.value.x + cropRect.value.w) / r.width)
-  const fy1 = clamp01((cropRect.value.y + cropRect.value.h) / r.height)
-  const crop = clampCropRect(
-    {
-      x: base.x + fx0 * base.w,
-      y: base.y + fy0 * base.h,
-      w: (fx1 - fx0) * base.w,
-      h: (fy1 - fy0) * base.h
-    },
+  // 换算本身抽在 image.js（cropFromViewport），能单测。
+  const crop = cropFromViewport(
+    cropRect.value,
+    { width: r.width, height: r.height },
+    preview.value.crop,
     preview.value.sourceWidth,
     preview.value.sourceHeight
   )

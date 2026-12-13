@@ -72,6 +72,45 @@ export function scaleRect(rect, sx, sy) {
 }
 
 /**
+ * 框选（显示坐标）→ 原图像素坐标。二次裁剪的坑都在这里：
+ * 预览图可能已经裁过一次，此时框选比例只能乘到"上次裁出的那块"上，
+ * 而不是整张原图；否则第二次裁剪会稳定地裁错位置。
+ *
+ * @param {{x:number,y:number,w:number,h:number}} rect 框选，相对预览框左上角
+ * @param {{width:number,height:number}} viewport 预览框的显示尺寸
+ * @param {{x:number,y:number,w:number,h:number}} [base] 当前预览对应原图的区域
+ * @param {number} sourceWidth 原图宽
+ * @param {number} sourceHeight 原图高
+ * @returns {{x:number,y:number,w:number,h:number}|null} 过小或非法返回 null
+ */
+export function cropFromViewport(rect, viewport, base, sourceWidth, sourceHeight) {
+  if (!rect || !viewport) return null
+  if (![rect.x, rect.y, rect.w, rect.h].every(Number.isFinite)) return null
+  const vw = viewport.width
+  const vh = viewport.height
+  if (!Number.isFinite(vw) || !Number.isFinite(vh) || vw <= 0 || vh <= 0) return null
+  if (!Number.isFinite(sourceWidth) || !Number.isFinite(sourceHeight)) return null
+
+  const area = base || { x: 0, y: 0, w: sourceWidth, h: sourceHeight }
+  const clamp01 = (v) => Math.min(Math.max(v, 0), 1)
+  const fx0 = clamp01(rect.x / vw)
+  const fy0 = clamp01(rect.y / vh)
+  const fx1 = clamp01((rect.x + rect.w) / vw)
+  const fy1 = clamp01((rect.y + rect.h) / vh)
+
+  return clampCropRect(
+    {
+      x: area.x + fx0 * area.w,
+      y: area.y + fy0 * area.h,
+      w: (fx1 - fx0) * area.w,
+      h: (fy1 - fy0) * area.h
+    },
+    sourceWidth,
+    sourceHeight
+  )
+}
+
+/**
  * dataURL → Blob。Node 与浏览器通用（atob/Blob 两侧都有）。
  * @param {string} dataUrl
  * @returns {Blob}

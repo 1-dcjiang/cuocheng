@@ -1,6 +1,6 @@
 import { db } from './db.js'
 import { causeLabel } from './attribute.js'
-import { masteryNow } from './mastery.js'
+import { BANDS, isReviewed, masteryNow } from './mastery.js'
 import { endOfDay } from './schedule.js'
 import { topStruggles } from './struggle-service.js'
 
@@ -66,14 +66,17 @@ export async function buildWeeklyReport(now = new Date()) {
     .sort((a, b) => b.count - a.count)
 
   // -------- 薄弱知识点 --------
-  // 用 masteryNow 按"现在"重算衰减：直接读库里的数字，放一个月颜色也不会变，
-  // 而且新建未复习的点 mastery=null 会被 ?? 0 当成"薄弱"报警
+  // 用 masteryNow 按"现在"重算衰减：直接读库里的数字，放一个月颜色也不会变。
+  // 只统计真正复习过的点：一次没做过的 masteryParts 是空的，masteryNow 会给 0.5，
+  // 低于阈值就被当成"薄弱"列进下周重点——那是冷启动占位值，不是诊断结论。
   const points = await db.knowledgePoints.toArray()
-  const weakPoints = points
+  const reviewed = points.filter(isReviewed)
+  const weakPoints = reviewed
     .map((p) => ({ name: p.name, mastery: masteryNow(p, now) }))
-    .filter((p) => p.mastery < 0.7)
+    .filter((p) => p.mastery < BANDS.solid)
     .sort((a, b) => a.mastery - b.mastery)
     .slice(0, 5)
+  const unreviewedCount = points.length - reviewed.length
 
   // -------- 活跃天数 --------
   const activeDays = new Set(
@@ -115,6 +118,13 @@ export async function buildWeeklyReport(now = new Date()) {
       parts.push(`建议下周重点巩固：${nextFocus}。`)
     }
 
+    // 没复习过的点单独提示"先做一轮"，别混进薄弱名单里
+    if (unreviewedCount > 0) {
+      parts.push(
+        `另外有 ${unreviewedCount} 个知识点还没开始复习，先按排期各做一轮，再判断强弱更准。`
+      )
+    }
+
     // 反复磨了很久的点单独说一句：这类点靠刷题量解决不了，要换讲法
     if (hardPoints.length) {
       const hard = hardPoints
@@ -138,6 +148,7 @@ export async function buildWeeklyReport(now = new Date()) {
     activeDays,
     causeStats,
     weakPoints,
+    unreviewedCount,
     struggles,
     comment
   }

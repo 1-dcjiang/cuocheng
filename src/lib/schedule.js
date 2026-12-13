@@ -46,6 +46,21 @@ export function addDays(date, days) {
   return d
 }
 
+/**
+ * "下次什么时候见"的文案，按真实 dueDate 算，不要写死"明天"。
+ * 排期是"档位 + 答错顺延一天"：第 1 档答错其实是 2 天后，第 4 档答错是 8 天后，
+ * 所以这里必须是通用换算，而不是模板里拼一句常量。
+ * 按自然日取整：今晚 23:50 和明天 00:10 只差 20 分钟，但不该说"今天"。
+ */
+export function dueLabel(iso, now = new Date()) {
+  const d = iso instanceof Date ? iso : new Date(iso)
+  if (Number.isNaN(d.getTime())) return '下次'
+  const days = Math.round((startOfDay(d) - startOfDay(now)) / 86400000)
+  if (days <= 0) return '今天'
+  if (days === 1) return '明天'
+  return `${days} 天后`
+}
+
 /** 答对升一档，答错退回上一档 */
 export function nextStageIndex(index, correct) {
   const i = Number.isFinite(index) ? index : 0
