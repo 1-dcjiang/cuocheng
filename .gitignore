@@ -10,6 +10,8 @@ Thumbs.db
 .vscode/*
 !.vscode/extensions.json
 android/app/build/
+# 补丁脚本写的原始 manifest 备份（见 scripts/patch-android-manifest.mjs）
+android/.manifest-backup/
 *.apk
 *.aab
 *.log

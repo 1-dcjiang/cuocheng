@@ -67,6 +67,7 @@
 <script setup>
 import { ref, onMounted, computed } from 'vue'
 import { buildWeeklyReport } from '../../lib/weekly.js'
+import { bandOf } from '../../lib/mastery.js'
 import { saveBlob } from '../../lib/save-file.js'
 import html2canvas from 'html2canvas'
 import { jsPDF } from 'jspdf'
@@ -100,15 +101,17 @@ const rateColor = computed(() => {
   return '#27ae60'
 })
 
+// 分档口径只认 mastery.js 的 BANDS：写死 0.4/0.7 的话，
+// 以后调阈值会出现"周报说已掌握、地图标待巩固"这种自相矛盾的画面
+const BAND_COLORS = { weak: '#e74c3c', consolidating: '#f39c12', solid: '#27ae60' }
 function labelOf(mastery) {
-  if (mastery < 0.4) return '薄弱'
-  if (mastery < 0.7) return '待巩固'
+  const band = bandOf(mastery ?? 0)
+  if (band === 'weak') return '薄弱'
+  if (band === 'consolidating') return '待巩固'
   return '已掌握'
 }
 function dotColor(mastery) {
-  if (mastery < 0.4) return '#e74c3c'
-  if (mastery < 0.7) return '#f39c12'
-  return '#27ae60'
+  return BAND_COLORS[bandOf(mastery ?? 0)]
 }
 function barWidth(count) {
   const list = report.value?.causeStats || []

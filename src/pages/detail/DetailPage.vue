@@ -1,6 +1,7 @@
 <script setup>
-import { onMounted, ref } from 'vue'
+import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { db } from '../../lib/db'
+import { objectUrlOf, revokeObjectUrl } from '../../lib/image'
 import { CAUSE_TYPES, causeLabel, normalizeCauses, summarize } from '../../lib/attribute'
 import { confirmAttribution } from '../../lib/review-service'
 import { problemTimeline } from '../../lib/guardrail-service'
@@ -19,6 +20,8 @@ const emit = defineEmits(['close', 'confirmed'])
 const problem = ref(null)
 const missing = ref(false)
 const loadError = ref('')
+// 题面原图（录题时拍的）：OCR 会漏行、漏条件，判错因时得能对回原图
+const imageUrl = ref('')
 // AI 给的候选（最多两个）：只用来排在前面、打个"AI 建议"的标，不限制选择
 const suggested = ref([])
 // 五类错因全量；AI 只给候选，学生认为不是那两类时必须能选别的
@@ -90,6 +93,7 @@ onMounted(async () => {
       missing.value = true
       return
     }
+    imageUrl.value = objectUrlOf(problem.value.image)
     await loadTimeline()
     await loadStruggle()
 
@@ -121,8 +125,9 @@ onMounted(async () => {
   }
 })
 
-async function buildKpOptions(attr) {
-  const all = (await db.knowledgePoints.toArray()).slice()
+onBeforeUnmount(() => revokeObjectUrl(imageUrl.value))
+
+async function buildKpOptions(attr) {  const all = (await db.knowledgePoints.toArray()).slice()
   const groups = new Map()
   for (const k of all) {
     const m = k.module || '未分类'
@@ -207,6 +212,7 @@ async function confirm() {
       </template>
 
       <template v-else-if="problem">
+        <img v-if="imageUrl" :src="imageUrl" class="d-img" alt="题目原图" />
         <p class="stem">{{ problem.stem }}</p>
         <div class="rows">
           <p><span>我的答案</span>{{ problem.studentAnswer || '—' }}</p>
@@ -336,6 +342,15 @@ async function confirm() {
   margin: 0;
   font-size: 15px;
   line-height: 1.7;
+}
+.d-img {
+  display: block;
+  width: 100%;
+  max-height: 300px;
+  object-fit: contain;
+  margin-bottom: 12px;
+  border-radius: 10px;
+  background: #f4f6f9;
 }
 .rows {
   margin: 12px 0 0;
