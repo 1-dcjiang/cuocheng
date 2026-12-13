@@ -1,7 +1,7 @@
 {
   "name": "cuocheng",
   "private": true,
-  "version": "0.1.4",
+  "version": "0.1.5",
   "type": "module",
   "description": "错程 · 面向初中生的 AI 错题复习教练（纯前端 BYOK）",
   "scripts": {
