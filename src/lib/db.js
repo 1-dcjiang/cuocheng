@@ -4,7 +4,15 @@ import Dexie from 'dexie'
  * 七张表，全部存在设备本地。字段与技术文档表 4 保持一致。
  * 注意：API Key 不进这张库，见 ai.js。
  */
-export const SCHEMA_VERSION = 2
+/**
+ * 数据（档案）格式版本，和 Dexie 的表结构版本不是一回事：
+ * - 这个数写进导出档案的 schemaVersion，也存进 meta 的 dataRev；
+ *   启动时 dataRev < SCHEMA_VERSION 就依次跑迁移（见 review-service#runDataMigrations）。
+ * - Dexie 的结构版本在下面 db.version(n) 里，v2 之后没再加表就一直是 2。
+ * 升到 3 的原因：masteryParts 新增 stageProgress / graceDays，reviews 新增 kind。
+ * 旧版 App 读到这里会拒绝导入新档案，而不是把保持复查当普通第 4 档处理。
+ */
+export const SCHEMA_VERSION = 3
 
 export const db = new Dexie('cuocheng')
 
@@ -34,7 +42,8 @@ db.version(2).stores({
   traces: '++id, anchorKey, recordKind, stage, createdAt, expiresAt'
 })
 
-// TODO: 导出时写 schemaVersion，导入时按版本逐级迁移，老档案不能因为升级打不开
+// 老档案按 schemaVersion 判断能不能导入（版本更高就拒绝）；
+// 库内的数据修订号存在 meta 的 dataRev 里，由 runDataMigrations 逐级补齐
 export function readSchemaVersion() {
   return SCHEMA_VERSION
 }

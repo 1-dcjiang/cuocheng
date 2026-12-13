@@ -127,8 +127,10 @@ function makeError(code, message, extra = {}) {
 /** HTTP 状态 → 错误码与是否可重试 */
 function classifyStatus(status, bodyText) {
   const snippet = String(bodyText || '').slice(0, 200)
+  // 401/403 的响应体常把 Key 的前后几位回显出来，这段字会原样出现在界面上。
+  // 认不出 Key 就够了，不把服务商的原话搬到屏幕上
   if (status === 401 || status === 403) {
-    return { code: ERR.INVALID_KEY, retryable: false, message: `Key 无效或无权限（HTTP ${status}）${snippet ? '：' + snippet : ''}` }
+    return { code: ERR.INVALID_KEY, retryable: false, message: `Key 无效或无权限（HTTP ${status}），请到「档案」页重新填一次` }
   }
   if (status === 402) {
     return { code: ERR.QUOTA, retryable: false, message: `账户余额或配额不足（HTTP 402）${snippet ? '：' + snippet : ''}` }
