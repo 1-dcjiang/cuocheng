@@ -1,4 +1,4 @@
-import { db } from './db.js'
+import { db, SCHEMA_VERSION } from './db.js'
 import { addDays, buildDailyQueue, DEFAULT_DAILY_LIMIT, endOfDay, MAX_INTERVAL, REVEAL_STAGE_INDEX, startOfDay, STAGES, STALE_AFTER_DAYS, nextDueDate } from './schedule.js'
 import { bandOf, calcMastery, masteryNow, recentAccuracy, stageProgressOf } from './mastery.js'
 import { anchorKeyOf, buildGap, buildSnapshot, buildTrace, dedupeKeyOf, stageLabel, stepLabel, traceFromAnswer } from './guardrails.js'
@@ -10,7 +10,7 @@ async function loadKnowledgePointStats(kpId, now = new Date()) {
   // 全部走索引：每次作答都整表 toArray，题量上来后提交会明显变慢
   const problems = await db.problems.where('knowledgePointId').equals(kpId).toArray()
   const pids = problems.map((p) => p.id)
-  if (!pids.length) return { attempts: [], totalReviews: 0, doneReviews: 0 }
+  if (!pids.length) return { problems: [], reviews: [], attempts: [], totalReviews: 0, doneReviews: 0 }
   const reviews = await db.reviews.where('problemId').anyOf(pids).toArray()
   const rids = reviews.map((r) => r.id)
   const attempts = rids.length ? await db.attempts.where('reviewId').anyOf(rids).toArray() : []
@@ -18,10 +18,70 @@ async function loadKnowledgePointStats(kpId, now = new Date()) {
   // 会让完成率永久被拉低，掌握度也跟着偏低
   const dueReviews = reviews.filter((r) => new Date(r.dueDate) <= endOfDay(now))
   return {
+    problems,
+    reviews,
     attempts,
     totalReviews: dueReviews.length,
     doneReviews: dueReviews.filter((r) => r.status === 'done').length
   }
+}
+
+/** 每题当前所在的档位（取最新一条排期；同时间戳时取 id 大的，即刚写入的那条） */
+function latestStageByProblem(reviews = []) {
+  const latest = new Map()
+  for (const r of reviews) {
+    const prev = latest.get(r.problemId)
+    if (!prev) {
+      latest.set(r.problemId, r)
+      continue
+    }
+    const a = new Date(r.createdAt).getTime()
+    const b = new Date(prev.createdAt).getTime()
+    if (a > b || (a === b && (r.id ?? 0) > (prev.id ?? 0))) latest.set(r.problemId, r)
+  }
+  const out = new Map()
+  for (const [pid, r] of latest) out.set(pid, r.stage ?? 0)
+  return out
+}
+
+/**
+ * 知识点层面的档位进度与宽限期。
+ *
+ * 不能只看"最后答的那道题"：一个知识点下 A 题已掌握、B 题还在第 1 档，
+ * 最后答 A 就会把整个知识点抬到 1.0、再给 30 天宽限，B 逾期了地图也不催；
+ * 最后答 B 又会把已掌握的 A 拖到 0.25。档位取平均，宽限期取最近的一条待做排期。
+ *
+ * @param {{problems:Array, reviews:Array}} stats
+ * @param {{problemId?:number, stageIndex?:number}} override 刚作答的那道题用哪个档位（作答前/后）
+ * @param {Date} now 宽限期从哪一天算起（默认今天；回填旧数据时传 masteryAt）
+ */
+function stageAndGraceOf(stats, { problemId = null, stageIndex = null } = {}, now = new Date(), graceFrom = now) {
+  const latest = latestStageByProblem(stats.reviews)
+  const list = Array.isArray(stats.problems) ? stats.problems : []
+  let sum = 0
+  let count = 0
+  for (const p of list) {
+    const stage = p.id === problemId && stageIndex != null ? stageIndex : latest.get(p.id) ?? 0
+    sum += stageProgressOf(stage)
+    count++
+  }
+  const stageProgress = count ? sum / count : 1
+
+  const pendings = stats.reviews.filter((r) => r.status !== 'done')
+  let graceDays = 0
+  if (pendings.length) {
+    const nearest = pendings.reduce((min, r) => {
+      const t = new Date(r.dueDate).getTime()
+      return Number.isNaN(t) ? min : Math.min(min, t)
+    }, Infinity)
+    if (Number.isFinite(nearest)) {
+      graceDays = Math.max(
+        0,
+        Math.round((startOfDay(new Date(nearest)) - startOfDay(graceFrom)) / 86400000)
+      )
+    }
+  }
+  return { stageProgress, graceDays }
 }
 
 /**
@@ -198,14 +258,17 @@ export async function submitAnswer({ reviewId, correct, duration = 0, revealed =
       const kp = await db.knowledgePoints.get(problem.knowledgePointId)
       if (kp) {
         const stats = await loadKnowledgePointStats(kp.id, now)
-        // 走过第几档要算进掌握度：不然新题第 1 档答对一次就是满分，
-        // 地图上写着"已掌握"，而按规则走满四档才算掌握
-        const stageProgress = stageProgressOf(prevStageIndex)
-        // 下一道排期还有几天到：到期前不扣分。保持复查 30 天的窗口里，
-        // 第 16 天就转黄、队列里却没题，学生只会看到一个做不了的提醒
-        const graceDays = Math.max(
-          0,
-          Math.round((startOfDay(dueDate) - startOfDay(now)) / 86400000)
+        // 档位进度要算进掌握度：不然新题第 1 档答对一次就是满分，
+        // 地图上写着"已掌握"，而按规则走满四档才算掌握。
+        // 答对、没被重置时按"作答前"的档位算（那一档是这轮真正考过的档）；
+        // 答错 / 看答案 / 逾期重置时按作答后的档位算——否则第 4 档答错被退回第 3 档，
+        // p 还挂在 1.0 上，地图显示"扎实"，跟排期自相矛盾
+        const answeredStage =
+          isCorrect && !stale ? prevStageIndex : stageIndex
+        const { stageProgress, graceDays } = stageAndGraceOf(
+          stats,
+          { problemId: review.problemId, stageIndex: answeredStage },
+          now
         )
         const parts = {
           recent: recentAccuracy(stats.attempts),
@@ -417,36 +480,127 @@ export async function confirmAttribution({
  * 会留下一批 status === 'mastered' 却永远不进队列的题——地图照样按时间转黄，
  * 学生却无事可做。这里不区分来源，缺就补，补过了就是幂等的（有待做排期就跳过）。
  *
- * @returns {Promise<number>} 补了几条
+ * 基准取"这题最后一次作答"和"今天"里较晚的那个：一道三个月前就掌握的题，
+ * 升上来不该再等满 30 天才复查
  */
-export async function ensureMaintenanceSchedules(today = new Date()) {
-  return db.transaction('rw', db.problems, db.reviews, async () => {
-    const mastered = await db.problems.where('status').equals('mastered').toArray()
-    if (!mastered.length) return 0
-    let added = 0
-    for (const p of mastered) {
-      const pending = await db.reviews
-        .where('problemId')
-        .equals(p.id)
-        .filter((r) => r.status !== 'done')
-        .count()
-      if (pending) continue
-      await db.reviews.add({
-        problemId: p.id,
-        dueDate: toISO(addDays(startOfDay(today), MAX_INTERVAL)),
-        stage: STAGES.length - 1,
-        status: 'pending',
-        result: null,
-        createdAt: toISO(today),
-        kind: 'maintenance'
-      })
-      added++
-    }
-    return added
-  })
+async function addMissingMaintenance(today = new Date()) {
+  const mastered = await db.problems.where('status').equals('mastered').toArray()
+  if (!mastered.length) return 0
+  let added = 0
+  for (const p of mastered) {
+    const pending = await db.reviews
+      .where('problemId')
+      .equals(p.id)
+      .filter((r) => r.status !== 'done')
+      .count()
+    if (pending) continue
+    const base = await lastAnsweredAt(p.id, today)
+    // 到期日 = max(今天, 最后作答 + 30)：三个月前掌握的题，升上来应当今天就该复查，
+    // 而不是再等满 30 天；刚掌握、只是缺排期的题，才按 30 天后算
+    const due = new Date(
+      Math.max(
+        startOfDay(today).getTime(),
+        addDays(startOfDay(base), MAX_INTERVAL).getTime()
+      )
+    )
+    await db.reviews.add({
+      problemId: p.id,
+      dueDate: toISO(due),
+      stage: STAGES.length - 1,
+      status: 'pending',
+      result: null,
+      createdAt: toISO(today),
+      kind: 'maintenance'
+    })
+    added++
+  }
+  return added
 }
 
-export async function countPendingConfirm() {  return db.problems.filter((p) => p.status === 'pending_confirm').count()
+export async function ensureMaintenanceSchedules(today = new Date()) {
+  return db.transaction('rw', db.problems, db.reviews, db.attempts, () =>
+    addMissingMaintenance(today)
+  )
+}
+
+/** 该题最后一次作答时间；没有任何作答就退回传进来的兜底值 */
+async function lastAnsweredAt(problemId, fallback) {
+  const reviews = await db.reviews.where('problemId').equals(problemId).toArray()
+  const rids = reviews.map((r) => r.id).filter((id) => id != null)
+  if (!rids.length) return fallback
+  const attempts = await db.attempts.where('reviewId').anyOf(rids).toArray()
+  let max = 0
+  for (const a of attempts) {
+    const t = new Date(a.createdAt).getTime()
+    if (Number.isFinite(t) && t > max) max = t
+  }
+  return max ? new Date(max) : fallback
+}
+
+/**
+ * 回填 v0.1.5 及以前的 masteryParts。
+ *
+ * 那时只存了 recent / completion，读的时候 stageProgress 默认 1、graceDays 默认 0：
+ * 于是一个"第 1 档只答对过一次"的知识点，升级后照样显示满分；
+ * 已掌握的点也没有宽限期，30 天窗口里提前转黄。
+ * 缺哪个补哪个，两个都在就跳过（幂等判据）。
+ *
+ * @returns {Promise<number>} 补了几个知识点
+ */
+async function backfillMasteryParts(now = new Date()) {
+  const kps = await db.knowledgePoints.toArray()
+  let filled = 0
+  for (const kp of kps) {
+    const parts = kp.masteryParts
+    if (!parts) continue
+    const hasStage = Number.isFinite(parts.stageProgress)
+    const hasGrace = Number.isFinite(parts.graceDays)
+    if (hasStage && hasGrace) continue
+    const stats = await loadKnowledgePointStats(kp.id, now)
+    if (!stats.reviews.length) continue
+    const at = kp.masteryAt ? new Date(kp.masteryAt) : now
+    const computed = stageAndGraceOf(stats, {}, now, at)
+    await db.knowledgePoints.update(kp.id, {
+      masteryParts: {
+        ...parts,
+        stageProgress: hasStage ? parts.stageProgress : computed.stageProgress,
+        graceDays: hasGrace ? parts.graceDays : computed.graceDays
+      }
+    })
+    filled++
+  }
+  return filled
+}
+
+const DATA_REV_KEY = 'dataRev'
+
+/**
+ * 数据迁移：meta.dataRev 小于 SCHEMA_VERSION 时依次补齐。
+ *
+ * 只改派生字段与缺失的排期行，不动作答与归档数据：
+ * - v3：masteryParts 回填 stageProgress / graceDays；给存量已掌握题补保持复查
+ *
+ * 启动时跑一次、导入档案后跑一次。失败不影响打开应用，下次启动会重试
+ * （dataRev 只在全部步骤成功后才写）。
+ */
+export async function runDataMigrations(now = new Date()) {
+  return db.transaction(
+    'rw',
+    [db.problems, db.reviews, db.attempts, db.knowledgePoints, db.meta],
+    async () => {
+      const rec = await db.meta.get(DATA_REV_KEY)
+      const applied = Number(rec?.value) || 0
+      if (applied >= SCHEMA_VERSION) return { from: applied, filled: 0, scheduled: 0 }
+      const filled = await backfillMasteryParts(now)
+      const scheduled = await addMissingMaintenance(now)
+      await db.meta.put({ key: DATA_REV_KEY, value: SCHEMA_VERSION })
+      return { from: applied, filled, scheduled }
+    }
+  )
+}
+
+export async function countPendingConfirm() {
+  return db.problems.filter((p) => p.status === 'pending_confirm').count()
 }
 
 /** 待确认错因的题目列表（按创建先后），用于逐道确认 */

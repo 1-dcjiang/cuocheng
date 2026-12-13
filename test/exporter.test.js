@@ -148,6 +148,30 @@ test('导入：写入中途失败要整体回滚，不能留下半截数据', as
   assert.equal(await db.attempts.count(), 1)
 })
 
+test('导入：宽限期越界 / 排期 kind 无法识别都整包拒绝', async () => {
+  const base = (extra = {}) =>
+    JSON.stringify({
+      schemaVersion: 3,
+      data: {
+        problems: [{ id: 1, stem: 'x', knowledgePointId: 1 }],
+        reviews: [{ id: 1, problemId: 1, dueDate: toISO(new Date()), stage: 0, status: 'pending', ...extra.review }],
+        knowledgePoints: [{ id: 1, name: 'kp', masteryParts: { recent: 1, completion: 1, stageProgress: 1, ...extra.parts } }]
+      }
+    })
+
+  // 宽限期被手改成极大值，掌握度就永不衰减
+  await assert.rejects(() => readArchive(null, { text: base({ parts: { graceDays: 9999 } }) }), /宽限期/)
+  await assert.rejects(() => readArchive(null, { text: base({ parts: { graceDays: -1 } }) }), /宽限期/)
+
+  // 认不出的排期类型 / 越界档位
+  await assert.rejects(() => readArchive(null, { text: base({ review: { kind: 'forever' } }) }), /kind/)
+  await assert.rejects(() => readArchive(null, { text: base({ review: { stage: 7 } }) }), /档位/)
+
+  // 合法的保持复查照常通过
+  const ok = await readArchive(null, { text: base({ review: { kind: 'maintenance', stage: 3 } }) })
+  assert.equal(ok.counts.reviews, 1)
+})
+
 test('清空：traces 一并清掉，表结构还在', async () => {
   await seed()
   await clearAll()
