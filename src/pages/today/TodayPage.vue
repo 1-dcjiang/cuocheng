@@ -100,11 +100,15 @@ async function answer(item, correct) {
     showToast(
       r.stale
         ? '这道欠了太久，从头重新排。'
-        : r.mastered
-          ? '四档走满，这个知识点记为已掌握。'
-          : correct
-            ? `已记录。${whenNext(r.dueDate)}再复习一次。`
-            : `已记录。${whenNext(r.dueDate)}再来一次。`
+        : item.kind === 'maintenance'
+          ? correct
+            ? '保持复查通过，仍是已掌握，30 天后再看一眼。'
+            : '保持复查没做对，先退回上一档重新练。'
+          : r.mastered
+            ? '四档走满，这个知识点记为已掌握，30 天后会有一次保持复查。'
+            : correct
+              ? `已记录。${whenNext(r.dueDate)}再复习一次。`
+              : `已记录。${whenNext(r.dueDate)}再来一次。`
     )
     await refresh({ silent: true })
   } catch (e) {
@@ -214,7 +218,9 @@ function openProblem(item) {
         <div class="q-top">
           <span class="tag">{{ item.module }}</span>
           <span v-if="item.overdue" class="tag warn">逾期</span>
-          <span class="stage">第 {{ item.stage + 1 }} 档</span>
+          <!-- 保持复查和普通四档任务长得一样，不标出来学生会以为又是"第 4 档"在重复 -->
+          <span v-if="item.kind === 'maintenance'" class="tag keep">保持复查</span>
+          <span v-else class="stage">第 {{ item.stage + 1 }} 档</span>
         </div>
         <img
           v-if="imageUrls[item.reviewId]"
@@ -360,6 +366,11 @@ function openProblem(item) {
 .tag.warn {
   background: rgba(255, 138, 92, 0.14);
   color: #ff8a5c;
+}
+.tag.keep {
+  margin-left: auto;
+  background: rgba(39, 174, 96, 0.14);
+  color: #27ae60;
 }
 .stage {
   margin-left: auto;
