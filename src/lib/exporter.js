@@ -190,6 +190,38 @@ export async function readArchive(file, opts = {}) {
     }
   }
 
+  // 知识点引用：挂不上的题永远不会进薄弱点地图，这里拦下来比导进去后"莫名消失"好
+  const kpRows = Array.isArray(data.knowledgePoints) ? data.knowledgePoints : null
+  const kpIds = new Set(kpRows ? kpRows.map((k) => k.id) : [])
+  if (kpRows) {
+    for (let i = 0; i < data.problems.length; i++) {
+      const ref = data.problems[i].knowledgePointId
+      if (ref !== undefined && ref !== null && !kpIds.has(ref)) {
+        throw new Error(
+          `「题目」第 ${i + 1} 条的知识点 ${ref} 找不到对应记录，现有数据未动`
+        )
+      }
+    }
+    // 掌握度分量必须都是 [0,1] 里的数：手改坏一个字段，calcMastery 会算出 NaN，
+    // 而 NaN 一路走到分档里就成了"已掌握"——坏数据被当成好成绩
+    for (let i = 0; i < kpRows.length; i++) {
+      const parts = kpRows[i].masteryParts
+      if (parts === undefined || parts === null) continue
+      if (!isPlainObject(parts)) {
+        throw new Error(`「知识点」第 ${i + 1} 条的掌握度分量不是对象，现有数据未动`)
+      }
+      for (const key of ['recent', 'completion', 'stageProgress']) {
+        const v = parts[key]
+        if (v === undefined || v === null) continue
+        if (typeof v !== 'number' || !Number.isFinite(v) || v < 0 || v > 1) {
+          throw new Error(
+            `「知识点」第 ${i + 1} 条的掌握度分量 ${key} 不是 0~1 的数字，现有数据未动`
+          )
+        }
+      }
+    }
+  }
+
   return { archive, counts, total }
 }
 

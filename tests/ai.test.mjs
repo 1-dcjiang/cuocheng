@@ -12,6 +12,7 @@ import {
   setApiKey,
   getEndpoint,
   setEndpoint,
+  validateEndpoint,
   getModel,
   setModel,
   parseJSON,
@@ -213,6 +214,22 @@ test('requestJSON：库里的端点不是 https（也不是本机）→ 拒绝�
     (e) => e.code === ERR.NETWORK && /端点配置不合法/.test(e.message)
   )
   assert.equal(calls, 0, '不合法端点上一个请求都不该发')
+})
+
+test('validateEndpoint：https 放行，仅本机允许 http，其余一律拒绝', () => {
+  assert.equal(validateEndpoint('https://open.bigmodel.cn/api/paas/v4/chat/completions').ok, true)
+  assert.equal(validateEndpoint('http://localhost:8787/v1/chat/completions').ok, true)
+  assert.equal(validateEndpoint('http://127.0.0.1:8787/v1/chat/completions').ok, true)
+  // 空值代表"用默认端点"，不算错误
+  assert.equal(validateEndpoint('').ok, true)
+  assert.equal(validateEndpoint(null).ok, true)
+
+  // 关键：把 localhost 塞进域名里不能骗过检查（否则 http 明文就能把 Key 送出去）
+  assert.equal(validateEndpoint('http://localhost.evil.com/v1/chat/completions').ok, false)
+  assert.equal(validateEndpoint('http://example.com/v1/chat/completions').ok, false)
+  assert.equal(validateEndpoint('javascript:alert(1)').ok, false)
+  assert.equal(validateEndpoint('not-a-url').ok, false)
+  assert.match(validateEndpoint('http://example.com/x').message, /https/)
 })
 
 test('requestJSON：401 → INVALID_KEY 且不重试', async () => {

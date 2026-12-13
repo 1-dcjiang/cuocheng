@@ -66,3 +66,54 @@ test('满分状态在最长一档（14 天）内不掉档，放一个月才转�
   assert.equal(bandOf(afterTwoMonths), 'weak', `60 天应转"薄弱"，实际 ${afterTwoMonths}`)
   assert.ok(afterTwoMonths < afterMonth)
 })
+
+test('到期前不扣分：保持复查 30 天窗口里第 16 天仍是满分', () => {
+  // graceDays = 30：第 30 天才该考，这之前地图不该催
+  const kp = {
+    masteryParts: { recent: 1, completion: 1, stageProgress: 1, graceDays: 30 },
+    masteryAt: '2026-12-02T00:00:00'
+  }
+  assert.equal(masteryNow(kp, new Date('2026-12-02T00:00:00')), 1)
+  const d16 = masteryNow(kp, new Date('2026-12-18T00:00:00'))
+  assert.ok(Math.abs(d16 - 1) < 1e-9, `第 16 天不该衰减，实际 ${d16}`)
+  assert.equal(bandOf(d16), 'solid')
+
+  // 到期当天开始扣：逾期 14 天回到 0.736 附近
+  const late14 = masteryNow(kp, new Date('2027-01-15T00:00:00'))
+  assert.ok(Math.abs(late14 - 0.736) < 0.01, `逾期 14 天应 ≈0.736，实际 ${late14}`)
+  assert.equal(bandOf(late14), 'solid')
+})
+
+test('掌握度含档位：第 1 档答对一次不是"已掌握"，走满四档才是满分', () => {
+  const first = calcMastery({
+    recentAccuracy: 1,
+    completionRate: 1,
+    daysSinceReview: 0,
+    stageProgress: 0.25
+  })
+  assert.ok(Math.abs(first - 0.55) < 1e-9)
+  assert.equal(bandOf(first), 'consolidating', '第 1 档满分也只有 0.55')
+
+  const third = calcMastery({ recentAccuracy: 1, completionRate: 1, stageProgress: 0.75 })
+  assert.ok(Math.abs(third - 0.85) < 1e-9)
+
+  const full = calcMastery({ recentAccuracy: 1, completionRate: 1, stageProgress: 1 })
+  assert.ok(Math.abs(full - 1) < 1e-9)
+  assert.equal(bandOf(full), 'solid')
+})
+
+test('近期错过一次：第 7 天就跌破 0.7，第 14 天更低', () => {
+  const r = 2 / 3
+  const d7 = calcMastery({ recentAccuracy: r, completionRate: 1, stageProgress: 1, daysSinceReview: 7 })
+  const d14 = calcMastery({ recentAccuracy: r, completionRate: 1, stageProgress: 1, daysSinceReview: 14 })
+  assert.ok(d7 < BANDS.solid, `R=2/3 第 7 天应 <0.7，实际 ${d7}`)
+  assert.ok(d14 < d7)
+  assert.ok(d14 > BANDS.weak, `第 14 天还不该判薄弱，实际 ${d14}`)
+})
+
+test('坏数据不冒充成绩：NaN 分档为薄弱，非法分量退回中性值', () => {
+  assert.equal(bandOf(NaN), 'weak')
+  assert.equal(bandOf(undefined), 'weak')
+  const m = calcMastery({ recentAccuracy: NaN, completionRate: 'x', stageProgress: NaN })
+  assert.ok(Number.isFinite(m))
+})

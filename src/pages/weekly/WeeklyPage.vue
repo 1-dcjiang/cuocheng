@@ -108,7 +108,7 @@ function labelOf(mastery) {
   const band = bandOf(mastery ?? 0)
   if (band === 'weak') return '薄弱'
   if (band === 'consolidating') return '待巩固'
-  return '已掌握'
+  return '扎实'
 }
 function dotColor(mastery) {
   return BAND_COLORS[bandOf(mastery ?? 0)]

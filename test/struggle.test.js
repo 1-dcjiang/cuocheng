@@ -135,6 +135,28 @@ test('没反复的点不算卡点：一轮答对就不该冒头', () => {
   assert.equal(s.evidence.length, 0)
 })
 
+test('四轮全对不算卡点：走完四档本来就是 4 轮', () => {
+  const attempts = [0, 1, 2, 3].map((i) => ({ correct: true, createdAt: day(i) }))
+  const s = struggleOf({ knowledgePointId: 3, name: '平方差公式', attempts, now: BASE })
+  assert.equal(s.rounds, 4)
+  assert.equal(s.wrong, 0)
+  assert.equal(s.needsRounds, false, '全对走满四档不能判成"磨了 4 轮"')
+  assert.ok(!s.evidence.includes('共复习 4 轮'))
+  assert.ok(s.headline.includes('基本稳住'))
+})
+
+test('四轮里翻过车才把轮数算作证据', () => {
+  const attempts = [
+    { correct: false, createdAt: day(0) },
+    { correct: true, createdAt: day(1) },
+    { correct: true, createdAt: day(3) },
+    { correct: true, createdAt: day(7) }
+  ]
+  const s = struggleOf({ knowledgePointId: 4, name: '一次函数', attempts, now: BASE })
+  assert.equal(s.needsRounds, true)
+  assert.ok(s.evidence.includes('共复习 4 轮'))
+})
+
 test('排序：先看是否反复，再看分数', () => {
   const items = [
     { name: 'A', needsRounds: false, score: 9, rounds: 2 },
