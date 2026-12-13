@@ -2,7 +2,7 @@ import 'fake-indexeddb/auto'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { db } from '../src/lib/db.js'
-import { confirmAttribution, ensureMaintenanceSchedules, ensureTodayProgress, loadTodayQueue, markAnsweredToday, submitAnswer } from '../src/lib/review-service.js'
+import { confirmAttribution, ensureMaintenanceSchedules, ensureTodayProgress, loadTodayQueue, markAnsweredToday, runDataMigrations, submitAnswer } from '../src/lib/review-service.js'
 import { addDays, startOfDay } from '../src/lib/schedule.js'
 
 const toISO = (d) => new Date(d).toISOString()
@@ -337,6 +337,118 @@ test('存量迁移：已掌握但没有待做排期的题，启动时补一条�
   assert.equal(dayDiff(keep.dueDate, TODAY()), 30)
 
   assert.equal(await ensureMaintenanceSchedules(), 0, '已有待做排期就不再补')
+})
+
+test('档位进度按"这一轮真正考过的档"：降级路径不能虚高', async () => {
+  // 逾期重置：原第 4 档的题欠 20 天，答对也只是重新从第 2 档起，
+  // p 不能还挂在 1.0 上显示"扎实"
+  const reset = await makeProblem({ due: addDays(TODAY(), -20), stage: 3 })
+  const r1 = await submitAnswer({ reviewId: reset.reviewId, correct: true })
+  assert.equal(r1.stale, true)
+  const kp1 = await db.knowledgePoints.get(reset.kpId)
+  assert.equal(kp1.masteryParts.stageProgress, 0.5, '重置到第 2 档后 p 应为 0.5')
+  assert.ok(kp1.mastery < 0.75)
+
+  // 第 4 档答错：退回第 3 档，p 回到 0.75
+  const wrong = await makeProblem({ stage: 3 })
+  await submitAnswer({ reviewId: wrong.reviewId, correct: false })
+  const kp2 = await db.knowledgePoints.get(wrong.kpId)
+  assert.equal(kp2.masteryParts.stageProgress, 0.75, '退档后 p 必须跟着降')
+  assert.ok(kp2.mastery < 0.75)
+
+  // 看答案：按重排后的第 3 档（7 天）算
+  const peek = await makeProblem()
+  await submitAnswer({ reviewId: peek.reviewId, correct: false, revealed: true })
+  const kp3 = await db.knowledgePoints.get(peek.kpId)
+  assert.equal(kp3.masteryParts.stageProgress, 0.75)
+})
+
+test('知识点档位取各题平均：一道已掌握的题不会把第 1 档的兄弟题抬满', async () => {
+  const kpId = await db.knowledgePoints.add({
+    module: '测试',
+    name: '同一知识点',
+    mastery: 0.5,
+    masteryParts: { recent: 0.5, completion: 0 },
+    masteryAt: toISO(BASE)
+  })
+  const aId = await db.problems.add({
+    createdAt: toISO(BASE), stem: 'A', module: '测试', knowledgePointId: kpId, status: 'mastered'
+  })
+  await db.reviews.add({
+    problemId: aId, dueDate: toISO(addDays(TODAY(), 30)), stage: 3, status: 'pending', result: null,
+    createdAt: toISO(BASE), kind: 'maintenance'
+  })
+  const bId = await db.problems.add({
+    createdAt: toISO(BASE), stem: 'B', module: '测试', knowledgePointId: kpId, status: 'active'
+  })
+  const bReview = await db.reviews.add({
+    problemId: bId, dueDate: toISO(TODAY()), stage: 0, status: 'pending', result: null, createdAt: toISO(BASE)
+  })
+
+  await submitAnswer({ reviewId: bReview, correct: true })
+
+  const kp = await db.knowledgePoints.get(kpId)
+  // A 在最末档（1.0）、B 刚答对的是第 1 档（0.25），平均 0.625
+  assert.ok(Math.abs(kp.masteryParts.stageProgress - 0.625) < 1e-9)
+  assert.ok(kp.mastery < 0.8, `不能被已掌握的 A 抬到满分，实际 ${kp.mastery}`)
+  // 宽限期取最近的一条待做排期（B 的 3 天后），不是 A 的 30 天后
+  assert.equal(kp.masteryParts.graceDays, 3)
+})
+
+test('迁移：v0.1.5 的 masteryParts 缺档位与宽限期，启动时回填', async () => {
+  // 模拟旧格式：只有 recent / completion，masteryAt 在 10 天前，
+  // 排期停在第 3 档、4 天后到期 → 档位 0.75、宽限期 14 天
+  const kpId = await db.knowledgePoints.add({
+    module: '测试',
+    name: '旧格式知识点',
+    mastery: 0.9,
+    masteryParts: { recent: 1, completion: 1 },
+    masteryAt: toISO(addDays(TODAY(), -10))
+  })
+  const pid = await db.problems.add({
+    createdAt: toISO(BASE), stem: '旧题', module: '测试', knowledgePointId: kpId, status: 'active'
+  })
+  await db.reviews.add({
+    problemId: pid, dueDate: toISO(addDays(TODAY(), 4)), stage: 2, status: 'pending', result: null, createdAt: toISO(BASE)
+  })
+  await db.meta.delete('dataRev')
+
+  const res = await runDataMigrations()
+  assert.ok(res.filled >= 1)
+
+  const kp = await db.knowledgePoints.get(kpId)
+  assert.equal(kp.masteryParts.stageProgress, 0.75, '档位应由第 3 档推出')
+  assert.equal(kp.masteryParts.graceDays, 14, '宽限期 = 到期日 - masteryAt')
+
+  // 第二遍不再重复处理
+  const again = await runDataMigrations()
+  assert.equal(again.filled, 0)
+
+  // 旧格式读出的掌握度也不该再是满分
+  const { masteryNow } = await import('../src/lib/mastery.js')
+  const now = new Date()
+  assert.ok(masteryNow(kp, now) < 1)
+})
+
+test('补保持复查以最后作答为基准：两个月前掌握的题补成今天到期', async () => {
+  const { problemId } = await makeProblem({ status: 'pending_confirm' })
+  const doneId = await db.reviews.add({
+    problemId,
+    dueDate: toISO(addDays(TODAY(), -60)),
+    stage: 3,
+    status: 'done',
+    result: 'correct',
+    createdAt: toISO(addDays(TODAY(), -60))
+  })
+  await db.attempts.add({ reviewId: doneId, correct: true, createdAt: toISO(addDays(TODAY(), -60)) })
+  await db.problems.update(problemId, { status: 'mastered' })
+
+  await ensureMaintenanceSchedules()
+
+  const keep = await db.reviews.where('problemId').equals(problemId).filter((x) => x.status === 'pending').first()
+  assert.ok(keep)
+  assert.equal(keep.kind, 'maintenance')
+  assert.equal(dayDiff(keep.dueDate, TODAY()), 0, '早该复查的题应当今天就能做，不再等 30 天')
 })
 
 test('确认不存在的题目：抛错，不写任何东西', async () => {

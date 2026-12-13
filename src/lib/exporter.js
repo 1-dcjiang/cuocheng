@@ -61,6 +61,7 @@ export async function exportArchive() {
 
   const archive = {
     schemaVersion: SCHEMA_VERSION,
+    dataRev: SCHEMA_VERSION,
     exportedAt: new Date().toISOString(),
     data: {
       problems: cleanProblems,
@@ -218,6 +219,29 @@ export async function readArchive(file, opts = {}) {
             `「知识点」第 ${i + 1} 条的掌握度分量 ${key} 不是 0~1 的数字，现有数据未动`
           )
         }
+      }
+      // 手改成一个极大的宽限期，掌握度就永远不衰减了
+      const grace = parts.graceDays
+      if (grace !== undefined && grace !== null) {
+        if (typeof grace !== 'number' || !Number.isFinite(grace) || grace < 0 || grace > 400) {
+          throw new Error(
+            `「知识点」第 ${i + 1} 条的宽限期不是 0~400 的数字，现有数据未动`
+          )
+        }
+      }
+    }
+  }
+
+  // 排期只有两种：普通四档任务与掌握后的保持复查；档位只能是 0~3
+  for (let i = 0; i < data.reviews.length; i++) {
+    const r = data.reviews[i]
+    const kind = r.kind
+    if (kind !== undefined && kind !== null && kind !== 'maintenance') {
+      throw new Error(`「排期」第 ${i + 1} 条的 kind 无法识别（${kind}），现有数据未动`)
+    }
+    if (r.stage !== undefined && r.stage !== null) {
+      if (!Number.isInteger(r.stage) || r.stage < 0 || r.stage > 3) {
+        throw new Error(`「排期」第 ${i + 1} 条的档位不是 0~3 的整数，现有数据未动`)
       }
     }
   }
